@@ -1,18 +1,39 @@
 [project]
 name = "google-photos-date-auditor"
 version = "0.1.0"
-description = "Audit dates on google photos"
+description = "Audit and safely correct Google Photos capture dates using timestamps encoded in filenames"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Andrin Bürli" }]
+keywords = ["google-photos", "exif", "timestamps", "audit", "cli"]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
 requires-python = ">=3.12"
 dependencies = [
+    "gpwc",
     "hydra-core>=1.3.8",
+    "platformdirs>=4.14.9",
+    "tqdm>=4.70.1",
+    "typer>=0.29.3",
+    "tzdata>=2026.6",
 ]
+
+[project.scripts]
+google-photos-date-auditor = "google_photos_date_auditor.cli:main"
 
 [dependency-groups]
 dev = [
     "pyright",
     "pytest",
+    "pytest-cov>=7.1.0",
     "ruff",
+    "types-requests>=2.33.0.20261030",
 ]
 
 [build-system]
@@ -43,3 +64,18 @@ typeCheckingMode = "standard"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = [
+    "live: needs real Google Photos credentials; opt in with GPDA_LIVE_TESTS=1",
+]
+
+[tool.coverage.run]
+source = ["google_photos_date_auditor"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
+[tool.uv.sources]
+gpwc = { git = "https://github.com/xob0t/google_photos_web_client", rev = "651aa268d50529cb6128c8a42c9cd4ce668f2189" }

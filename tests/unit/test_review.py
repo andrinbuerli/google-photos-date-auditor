@@ -280,7 +280,7 @@ def test_stats_chart_is_a_column_histogram() -> None:
     assert any(re.fullmatch(r"\s*6\s*", line[: axis.index("┼")]) for line in lines)  # count on top
     assert "Not comparable: 1" in text
     assert "Whole hours under a day: 9 of 10" in text and "time zone" in text
-    assert "Min: 1m 30s   Median: 1h 00m 00s   Max: 2h 00m 00s" in text  # absolute values
+    assert "Min: 1m 30s   Median: 1h   Max: 2h" in text  # absolute values
     assert all(len(line) <= 80 for line in lines)
 
 
@@ -387,8 +387,26 @@ def test_stats_by_prefix_heading_counts_one_mismatch_in_the_singular() -> None:
         (3600.0, "1h"),
         (38700.0, "10h 45m"),
         (86400.0 + 3 * 3600 + 59, "1d 3h"),  # two largest units only
-        (-7 * 86400.0, "7d"),  # no sign
+        (-6 * 86400.0, "6d"),  # no sign
+        (7 * 86400.0, "1w"),
+        (10 * 86400.0 + 3600, "1w 3d"),
+        (30 * 86400.0, "1mo"),  # a month is 30 days, as in the histogram
+        (45 * 86400.0, "1mo 2w"),
+        (365 * 86400.0, "1y"),  # a year is 365 days
+        (366 * 86400.0, "1y"),  # 0mo is the second unit; days are finer
+        (800 * 86400.0, "2y 2mo"),
     ],
 )
 def test_short_span(seconds: float, text: str) -> None:
     assert short_span(seconds) == text
+
+
+def test_short_span_shows_more_units_on_request() -> None:
+    assert short_span(410 * 86400.0 + 3 * 3600, units=3) == "1y 1mo 2w"
+    assert short_span(400 * 86400.0, units=3) == "1y 1mo"  # 0w dropped, 5d too fine
+    assert short_span(3723.0, units=3) == "1h 2m 3s"
+
+
+def test_short_span_rejects_fewer_than_one_unit() -> None:
+    with pytest.raises(ValueError, match="at least 1"):
+        short_span(60.0, units=0)

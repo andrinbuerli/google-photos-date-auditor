@@ -226,24 +226,46 @@ def span(seconds: float) -> str:
     return text
 
 
-def short_span(seconds: float) -> str:
-    """A duration without sign in at most its two largest units, e.g. ``1d 3h``, ``10h 45m``.
+#: Units for :func:`short_span`; months and years are fixed lengths, as in :data:`BUCKETS`.
+_UNITS = (
+    ("y", 365 * 86400),
+    ("mo", 30 * 86400),
+    ("w", 7 * 86400),
+    ("d", 86400),
+    ("h", 3600),
+    ("m", 60),
+    ("s", 1),
+)
 
-    Smaller units are dropped, not rounded (``1d 3h 59s`` gives ``1d 3h``); under a minute it
-    is plain seconds, e.g. ``12s`` or ``0.25s``.
+
+def short_span(seconds: float, *, units: int = 2) -> str:
+    """A duration without sign in its ``units`` largest units, e.g. ``1y 2mo``, ``10h 45m``.
+
+    Units run from years down to seconds, with a week of 7 days, a month of 30 days and a
+    year of 365 days (the histogram's buckets), so ``396d`` gives ``1y 1mo``. The ``units``
+    units are consecutive from the largest non-zero one; zeros among them are left out and
+    finer units dropped, not rounded (``1d 3h 59s`` gives ``1d 3h``). Under a minute it is
+    plain seconds, e.g. ``12s`` or ``0.25s``.
+
+    Raises:
+        ValueError: If ``units`` is less than 1.
     """
+    if units < 1:
+        raise ValueError(f"units must be at least 1, not {units}")
     rest = abs(seconds)
     if rest < 60:
         return f"{rest:g}s"
-    parts = []
-    for unit, size in (("d", 86400), ("h", 3600), ("m", 60), ("s", 1)):
+    parts: list[str] = []
+    started = 0
+    for unit, size in _UNITS:
         amount, rest = divmod(rest, size)
-        if amount or parts:
-            parts.append((int(amount), unit))
-    shown = parts[:2]
-    if len(shown) == 2 and shown[1][0] == 0:
-        shown = shown[:1]
-    return " ".join(f"{amount}{unit}" for amount, unit in shown)
+        if amount or started:
+            started += 1
+            if amount:
+                parts.append(f"{int(amount)}{unit}")
+            if started == units:
+                break
+    return " ".join(parts)
 
 
 def _when(value: str) -> str:
@@ -565,8 +587,9 @@ def format_stats(
         magnitudes = [abs(d) for d in differences]
         whole_hours = sum(1 for d in magnitudes if 3600 <= d < 86400 and d % 3600 < 1)
         lines.append(
-            f"Min: {span(min(magnitudes))}   Median: {span(statistics.median(magnitudes))}"
-            f"   Max: {span(max(magnitudes))}"
+            f"Min: {short_span(min(magnitudes), units=3)}"
+            f"   Median: {short_span(statistics.median(magnitudes), units=3)}"
+            f"   Max: {short_span(max(magnitudes), units=3)}"
         )
         if whole_hours:
             lines.append(

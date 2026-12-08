@@ -2,7 +2,6 @@
 
 import csv
 import json
-import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -328,30 +327,6 @@ def test_auth_stores_and_binds_session(tmp_path: Path) -> None:
     assert not (auth_dir / "cookies.txt").exists()
 
 
-def test_auth_defaults_to_cookies_txt_in_current_directory(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "cookies.txt").write_text("# Netscape HTTP Cookie File\n")
-    seen = []
-
-    def verifier(path, index, expected, config):
-        seen.append(path)
-        return "me@example.com"
-
-    runtime = Runtime(auth_verifier=verifier, now=lambda: NOW, progress=False)
-    result = invoke(runtime, "auth", "--auth-dir", str(tmp_path / "auth"))
-    assert result.exit_code == 0, result.output
-    assert seen == [Path("cookies.txt")]
-    assert (tmp_path / "auth" / "cookies.txt").exists()
-
-
-def test_auth_without_cookies_file_and_nothing_pasted_explains(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    result = invoke(Runtime(progress=False), "auth", "--auth-dir", str(tmp_path / "auth"))
-    assert result.exit_code == 2
-    assert "nothing was pasted" in result.output
-    assert "--cookies" in result.output
-
-
 def test_auth_with_explicit_missing_cookies_file_does_not_read_stdin(tmp_path: Path) -> None:
     result = CliRunner().invoke(
         app,
@@ -363,61 +338,24 @@ def test_auth_with_explicit_missing_cookies_file_does_not_read_stdin(tmp_path: P
     assert "no cookies file" in result.output
 
 
-PASTED = "SID=paste-secret; HSID=h; NID=n"
-
-
-def test_auth_reads_pasted_cookie_header_without_any_file(tmp_path: Path, monkeypatch) -> None:
+def test_auth_on_headless_machine_fails_without_reading_stdin(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
-    seen = []
-
-    def verifier(path, index, expected, config):
-        seen.append(path.read_text())
-        assert path.stat().st_mode & 0o777 == 0o600 or os.name == "nt"
-        return "me@example.com"
-
-    auth_dir = tmp_path / "auth"
-    result = CliRunner().invoke(
-        app,
-        ["auth", "--auth-dir", str(auth_dir), "--expect-account", "me@example.com"],
-        obj=Runtime(auth_verifier=verifier, now=lambda: NOW, progress=False),
-        input=PASTED + "\n",
-    )
-    assert result.exit_code == 0, result.output
-    assert "paste-secret" not in result.output
-    assert "Authenticated as me@example.com" in result.output
-    assert "paste-secret" in seen[0] and seen[0].startswith("# Netscape HTTP Cookie File")
-    assert (auth_dir / "cookies.txt").read_text() == seen[0]
-    assert sorted(p.name for p in auth_dir.iterdir()) == ["account.json", "cookies.txt"]
-
-
-def test_auth_paste_rejected_by_verifier_leaves_nothing_behind(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
-
-    def verifier(path, index, expected, config):
-        raise AuthenticationError("cookies expired")
-
-    auth_dir = tmp_path / "auth"
-    result = CliRunner().invoke(
-        app,
-        ["auth", "--auth-dir", str(auth_dir)],
-        obj=Runtime(auth_verifier=verifier, progress=False),
-        input=PASTED + "\n",
-    )
-    assert result.exit_code == 3
-    assert not auth_dir.exists() or list(auth_dir.iterdir()) == []
-
-
-def test_auth_paste_in_unknown_format_is_a_usage_error(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cookies.txt").write_text("# Netscape HTTP Cookie File\n")  # never used implicitly
+    for name in ("DISPLAY", "WAYLAND_DISPLAY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("sys.platform", "linux")
+    verified = []
     result = CliRunner().invoke(
         app,
         ["auth", "--auth-dir", str(tmp_path / "auth")],
-        obj=Runtime(progress=False),
-        input="NID=only-tracking\n",
+        obj=Runtime(auth_verifier=lambda *a: verified.append(a) or "x", progress=False),
+        input="SID=pasted\n",
     )
-    assert result.exit_code == 2
-    assert "sign-in cookie" in result.output
-    assert "only-tracking" not in result.output
+    assert result.exit_code == 3
+    assert "no desktop" in result.output
+    assert "paste" not in result.output.lower()
+    assert verified == []
+    assert not (tmp_path / "auth" / "cookies.txt").exists()
 
 
 def test_mock_provider_from_config(tmp_path: Path) -> None:
@@ -459,7 +397,7 @@ def test_private_outputs_are_owner_only(runtime, tmp_path: Path) -> None:
         assert (tmp_path / name).stat().st_mode & 0o077 == 0, name
 
 
-def test_auth_browser_stores_session_from_browser_login(tmp_path: Path, monkeypatch) -> None:
+def test_auth_signs_in_with_browser_by_default(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "cookies.txt").write_text("# Netscape HTTP Cookie File\n")  # ignored
     netscape = "# Netscape HTTP Cookie File\n.google.com\tTRUE\t/\tTRUE\t\tSID\tbrowser-secret\n"
@@ -475,9 +413,7 @@ def test_auth_browser_stores_session_from_browser_login(tmp_path: Path, monkeypa
 
     auth_dir = tmp_path / "auth"
     runtime = Runtime(auth_verifier=verifier, browser_login=browser_login, progress=False)
-    result = invoke(
-        runtime, "auth", "--browser", "--browser-path", "/opt/chrome", "--auth-dir", str(auth_dir)
-    )
+    result = invoke(runtime, "auth", "--browser-path", "/opt/chrome", "--auth-dir", str(auth_dir))
     assert result.exit_code == 0, result.output
     assert logins == [(Path("/opt/chrome"), auth_dir)]
     assert seen == [netscape]
@@ -495,17 +431,8 @@ def test_auth_browser_failure_is_an_auth_error(tmp_path: Path) -> None:
     result = invoke(
         Runtime(browser_login=browser_login, progress=False),
         "auth",
-        "--browser",
         "--auth-dir",
         str(tmp_path / "auth"),
     )
     assert result.exit_code == 3
     assert "closed before you signed in" in result.output
-
-
-def test_auth_browser_and_cookies_are_exclusive(tmp_path: Path) -> None:
-    result = invoke(
-        Runtime(progress=False), "auth", "--browser", "--cookies", "c.txt", "--auth-dir", "a"
-    )
-    assert result.exit_code == 2
-    assert "--browser" in result.output

@@ -1,8 +1,6 @@
-"""Turn cookies pasted into the terminal into a Netscape ``cookies.txt``.
+"""Convert exported browser cookies into a Netscape ``cookies.txt`` (the format gpwc loads).
 
-This lets ``auth`` run on a machine without a browser and without copying files to it: the
-person copies the cookies of a signed-in photos.google.com tab on any computer and pastes them
-over SSH. Three formats are accepted:
+Three formats are accepted:
 
 * a ``Cookie`` request header (``SID=...; HSID=...``), as shown by the browser's developer tools;
 * a Netscape ``cookies.txt`` (e.g. from *Get cookies.txt LOCALLY*);
@@ -14,8 +12,7 @@ Cookie values are secrets: no error message or log line produced here contains o
 from __future__ import annotations
 
 import json
-import os
-from typing import Any, TextIO
+from typing import Any
 
 NETSCAPE_MAGIC = "# Netscape HTTP Cookie File"
 #: At least one of these must be present for the session to be signed in.
@@ -139,53 +136,3 @@ def _check_netscape(text: str) -> str:
     if body.startswith(("# Netscape HTTP Cookie File", "# HTTP Cookie File")):
         return text
     return f"{NETSCAPE_MAGIC}\n{body}"
-
-
-def read_paste(stream: TextIO) -> str:
-    """Read pasted text from ``stream``.
-
-    On a POSIX terminal the input is hidden (not echoed) and read without the terminal's line
-    length limit; reading ends at an empty line after some cookie content, or at Ctrl+D. The
-    terminal settings are always restored, also on Ctrl+C. Anything else (a pipe, a file, a
-    Windows console) is read to end of input.
-
-    Returns:
-        The text as received, carriage returns turned into newlines, a final Ctrl+D removed.
-    """
-    try:
-        import termios  # POSIX only
-    except ImportError:  # pragma: no cover - Windows
-        return stream.read()
-    if not stream.isatty():
-        return stream.read()
-    fd = stream.fileno()
-    saved = termios.tcgetattr(fd)
-    raw = termios.tcgetattr(fd)
-    raw[3] &= ~(termios.ECHO | termios.ICANON)  # hide input; no 4096-byte line limit
-    raw[6][termios.VMIN] = 1
-    raw[6][termios.VTIME] = 0
-    termios.tcsetattr(fd, termios.TCSANOW, raw)
-    received = bytearray()
-    try:
-        while True:
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            received += chunk
-            if b"\x04" in chunk:
-                del received[received.index(b"\x04") :]
-                break
-            text = received.decode("utf-8", errors="replace").replace("\r", "\n")
-            if text.endswith("\n\n") and _has_content(text):
-                break
-    finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
-    return received.decode("utf-8", errors="replace").replace("\r", "\n")
-
-
-def _has_content(text: str) -> bool:
-    """Whether a line other than a blank line or a ``#`` comment has been received."""
-    return any(
-        line.strip() and (not line.startswith("#") or line.startswith("#HttpOnly_"))
-        for line in text.splitlines()
-    )

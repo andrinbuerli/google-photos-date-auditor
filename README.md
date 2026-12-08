@@ -27,48 +27,29 @@ Google's official API can't read an existing library, so the tool uses the cooki
 session through [gpwc](https://github.com/xob0t/google_photos_web_client). The reasons for this
 choice are in [docs/provider-evaluation.md](docs/provider-evaluation.md).
 
-On a computer with a desktop and Chrome, Chromium, Edge or Brave installed:
+You need a computer with a desktop and Chrome, Chromium, Edge or Brave installed:
 
 ```bash
-google-photos-date-auditor auth --browser --expect-account you@gmail.com
+google-photos-date-auditor auth --expect-account you@gmail.com
 ```
 
 A browser window opens with a fresh, private profile. Sign in to Google Photos yourself, wait
 for your library, then close the browser (on macOS: Cmd+Q). The tool reads the session from that
 profile and deletes the profile afterwards. Nothing is typed or clicked for you, and the window is
 an ordinary browser, not an automated one. Use `--browser-path PATH` if your browser isn't found.
-
-Without `--browser`, run `auth` and paste the cookies when asked. Nothing has to be copied to the machine as a file,
-so this also works over SSH on a server or NAS:
-
-```bash
-google-photos-date-auditor auth --expect-account you@gmail.com
-```
-
-To get the cookies, on any computer with a browser:
-
-1. In a private window, sign in to [photos.google.com](https://photos.google.com/).
-2. Press F12, open the **Network** tab and reload the page.
-3. Click the first request (`photos.google.com`) and copy the value of the `cookie` request
-   header. (`document.cookie` in the console is not enough: it hides the sign-in cookies.)
-4. Paste it into the `auth` prompt and press Enter on an empty line. The input is hidden.
-5. Close the private window without signing out. Signing out ends the session.
-
-You can also paste a `cookies.txt` or a JSON export from a cookie extension. If a `cookies.txt`
-is already in the current folder, `auth` uses it instead of asking; `--cookies PATH` reads one
-from elsewhere. You only do this once: later commands use the stored copy.
+You only do this once: later commands use the stored session.
 
 The session is bound to that account. Later runs refuse to continue if the session belongs to a
 different account. `auth --logout` deletes the stored cookies.
 
 ### On a headless machine (server, NAS, SSH-only)
 
-`auth` works over SSH by pasting, as shown above; nothing else needs a browser or a display. If
-the machine has a browser installed and you connect with `ssh -X`, `auth --browser` shows the
-sign-in window on your own screen instead.
+`auth` fails on a machine without a desktop, because there is nowhere to show the sign-in
+window. Connect with `ssh -X` to show it on your own screen, or import a session file you made
+elsewhere with `auth --cookies PATH` (a Netscape `cookies.txt`).
 
 Google may sign out a session it sees from a new IP address. If `auth` or a later run fails with
-exit code 3, copy fresh cookies and run `auth` again.
+exit code 3, run `auth` again.
 
 Long scans keep running after you log out if you start them in `tmux` or `screen`, or like this:
 
@@ -233,7 +214,7 @@ An unexpected error or a failed check stops all further writes.
 
 | Problem | Fix |
 |---|---|
-| Exit code 3 | Copy fresh cookies and run `auth` again |
+| Exit code 3 | Run `auth` again |
 | Many HTTP 429 warnings | Add `--set requests_per_second=1` |
 | Empty page in the middle of the listing | Run `scan --resume` |
 | `--offline` says the cache is incomplete | Run `scan --resume` online first |

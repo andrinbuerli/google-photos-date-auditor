@@ -1,18 +1,10 @@
 import json
-import os
-import sys
-import threading
-import time
 from http.cookiejar import MozillaCookieJar
 from pathlib import Path
 
 import pytest
 
-from google_photos_date_auditor.providers.cookies import (
-    CookieFormatError,
-    read_paste,
-    to_netscape,
-)
+from google_photos_date_auditor.providers.cookies import CookieFormatError, to_netscape
 
 SECRET = "s3cr3t-value"
 
@@ -75,69 +67,6 @@ def test_error_never_contains_cookie_values() -> None:
 def test_values_with_control_characters_are_rejected() -> None:
     with pytest.raises(CookieFormatError):
         to_netscape('[{"domain": ".google.com", "name": "SID", "value": "a\\tb"}]')
-
-
-def test_read_paste_from_pipe_reads_everything(tmp_path: Path) -> None:
-    path = tmp_path / "in.txt"
-    path.write_text("a\n\nb\n")
-    with path.open() as stream:
-        assert read_paste(stream) == "a\n\nb\n"
-
-
-posix_tty = pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX terminal")
-
-
-def _pty_paste(chunks: list[bytes]) -> tuple[str, bytes, bool]:
-    import termios
-
-    master, slave = os.openpty()
-    before = termios.tcgetattr(slave)
-    result: dict[str, str] = {}
-    with os.fdopen(slave, "r", closefd=False) as stream:
-        reader = threading.Thread(
-            target=lambda: result.setdefault("text", read_paste(stream)), daemon=True
-        )
-        reader.start()
-        deadline = time.monotonic() + 5
-        while termios.tcgetattr(slave)[3] & termios.ECHO:  # wait until input is hidden
-            assert time.monotonic() < deadline, "read_paste did not switch the terminal"
-            time.sleep(0.01)
-        for chunk in chunks:
-            os.write(master, chunk)
-        reader.join(timeout=5)
-        assert not reader.is_alive(), "read_paste did not finish"
-        restored = termios.tcgetattr(slave) == before
-    os.set_blocking(master, False)
-    try:
-        echoed = os.read(master, 65536)
-    except BlockingIOError:
-        echoed = b""
-    os.close(master)
-    os.close(slave)
-    return result["text"], echoed, restored
-
-
-@posix_tty
-def test_read_paste_on_terminal_ends_at_blank_line_hides_input_and_restores() -> None:
-    netscape = f"# Netscape HTTP Cookie File\n\n.google.com\tTRUE\t/\tTRUE\t0\tSID\t{SECRET}\n"
-    text, echoed, restored = _pty_paste([netscape.encode(), b"\n"])
-    assert SECRET in text
-    assert SECRET.encode() not in echoed
-    assert restored
-
-
-@posix_tty
-def test_read_paste_on_terminal_accepts_long_single_line() -> None:
-    header = "; ".join(f"C{i}={'v' * 60}" for i in range(120)) + f"; SID={SECRET}"
-    assert len(header) > 4096  # longer than a canonical-mode terminal line
-    text, _, _ = _pty_paste([header.encode(), b"\r", b"\r"])
-    assert text.strip().endswith(f"SID={SECRET}")
-
-
-@posix_tty
-def test_read_paste_on_terminal_ends_at_ctrl_d() -> None:
-    text, _, _ = _pty_paste([b"SID=x", b"\x04"])
-    assert text == "SID=x"
 
 
 @pytest.mark.parametrize(

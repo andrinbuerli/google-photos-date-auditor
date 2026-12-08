@@ -11,6 +11,7 @@ from google_photos_date_auditor.providers.browser_login import (
     BrowserLoginError,
     find_browser,
     profile_dir_for,
+    require_display,
     sign_in_with_browser,
 )
 
@@ -160,3 +161,31 @@ def test_snap_browser_profile_goes_to_its_snap_folder(monkeypatch, tmp_path: Pat
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     expected = tmp_path / "snap" / "chromium" / "common" / "gpda-browser-profile"
     assert profile_dir_for(Path("/snap/bin/chromium"), tmp_path / "auth") == expected
+
+
+@pytest.mark.parametrize(
+    ("platform", "env"),
+    [
+        ("linux", {"DISPLAY": ":0"}),
+        ("linux", {"WAYLAND_DISPLAY": "wayland-0"}),
+        ("linux", {"DISPLAY": "localhost:10.0", "SSH_CONNECTION": "1 2 3 4"}),  # ssh -X
+        ("darwin", {}),
+        ("darwin", {"SSH_CONNECTION": "1 2 3 4", "DISPLAY": ":0"}),
+    ],
+)
+def test_require_display_accepts_desktops(platform: str, env: dict[str, str]) -> None:
+    require_display(env, platform)
+
+
+@pytest.mark.parametrize(
+    ("platform", "env"),
+    [
+        ("linux", {}),
+        ("linux", {"DISPLAY": "", "WAYLAND_DISPLAY": ""}),
+        ("freebsd14", {"SSH_CONNECTION": "1 2 3 4"}),
+        ("darwin", {"SSH_CONNECTION": "1 2 3 4"}),  # the window would open on the Mac's screen
+    ],
+)
+def test_require_display_fails_on_headless_machines(platform: str, env: dict[str, str]) -> None:
+    with pytest.raises(BrowserLoginError, match="no desktop"):
+        require_display(env, platform)

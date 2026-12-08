@@ -18,7 +18,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +48,35 @@ class BrowserLoginError(RuntimeError):
     """No usable browser, or no signed-in Google session could be read from it."""
 
 
+def require_display(environ: Mapping[str, str] | None = None, platform: str | None = None) -> None:
+    """Check that a browser window opened here would appear in front of the person.
+
+    On Linux and other Unix systems that needs an X11 or Wayland display (``DISPLAY`` or
+    ``WAYLAND_DISPLAY``; ``ssh -X`` sets ``DISPLAY``). On macOS the window would open on the Mac's
+    own screen, so an SSH session without a forwarded display does not count.
+
+    Args:
+        environ: Environment to inspect (default: :data:`os.environ`).
+        platform: ``sys.platform`` value (default: the current one).
+
+    Raises:
+        BrowserLoginError: If there is no desktop to show the sign-in window on.
+    """
+    env = os.environ if environ is None else environ
+    system = sys.platform if platform is None else platform
+    if env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"):
+        return
+    if system == "darwin" and not env.get("SSH_CONNECTION") and not env.get("SSH_TTY"):
+        return
+    if system == "win32":  # pragma: no cover - sign-in itself reports Windows as unsupported
+        return
+    raise BrowserLoginError(
+        "auth needs a desktop to open the Google sign-in window, and this session has no desktop "
+        "(no DISPLAY or WAYLAND_DISPLAY); run auth on a computer with a desktop, or over "
+        "'ssh -X', or import a session file with --cookies PATH"
+    )
+
+
 def find_browser(explicit: Path | None = None) -> Path:
     """Locate a Chromium-based browser.
 
@@ -69,8 +98,7 @@ def find_browser(explicit: Path | None = None) -> Path:
         if path.is_file():
             return path
     raise BrowserLoginError(
-        "no Chrome, Chromium, Edge or Brave found; install one, pass --browser-path PATH, or run "
-        "auth without --browser and paste the cookies"
+        "no Chrome, Chromium, Edge or Brave found; install one or pass --browser-path PATH"
     )
 
 
@@ -141,7 +169,7 @@ def sign_in_with_browser(
         return to_netscape(json.dumps(google)) if google else to_netscape("")
     except CookieFormatError:
         raise BrowserLoginError(
-            "the browser was closed before you signed in; run auth --browser again and close the "
+            "the browser was closed before you signed in; run auth again and close the "
             "window only once Google Photos shows your library"
         ) from None
 

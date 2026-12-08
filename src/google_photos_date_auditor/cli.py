@@ -57,9 +57,9 @@ from google_photos_date_auditor.providers.browser_login import (
     BrowserLoginError,
     find_browser,
     profile_dir_for,
+    require_display,
     sign_in_with_browser,
 )
-from google_photos_date_auditor.providers.cookies import CookieFormatError, read_paste, to_netscape
 from google_photos_date_auditor.providers.google_photos import AuthStore, GooglePhotosProvider
 from google_photos_date_auditor.providers.mock import MockPhotosProvider
 from google_photos_date_auditor.reporting import (
@@ -118,7 +118,12 @@ Then close the browser (on macOS quit it with Cmd+Q). Nothing is typed or clicke
 
 
 def _browser_login(browser_path: Path | None, auth_dir: Path) -> str:
-    """Default :attr:`Runtime.browser_login`: sign in with a local Chromium-based browser."""
+    """Default :attr:`Runtime.browser_login`: sign in with a local Chromium-based browser.
+
+    Raises:
+        BrowserLoginError: On a machine without a desktop, or when no browser is found.
+    """
+    require_display()
     browser = find_browser(browser_path)
     return sign_in_with_browser(
         browser,
@@ -434,38 +439,6 @@ def _local_midnight(day: date, config: AppConfig) -> int:
 # --- commands -------------------------------------------------------------------------------------
 
 
-DEFAULT_COOKIES = Path("cookies.txt")
-
-PASTE_INSTRUCTIONS = """\
-No cookies.txt here, so paste the cookies of a signed-in photos.google.com tab instead.
-(On a computer with a desktop, 'auth --browser' opens a sign-in window instead.)
-On any computer, open photos.google.com (signed in), press F12, open the Network tab, reload,
-click the first request, and copy the value of the "cookie" request header.
-A cookies.txt or a JSON cookie export can be pasted too.
-
-Paste now, then press Enter on an empty line (input is hidden; Ctrl+C cancels):"""
-
-
-def _read_pasted_cookies() -> str:
-    """Read cookies pasted into the terminal and convert them to a Netscape cookies file.
-
-    Raises:
-        ConfigError: If nothing usable was pasted. The message never contains cookie values.
-    """
-    interactive = sys.stdin.isatty()
-    if interactive:
-        typer.echo(PASTE_INSTRUCTIONS, err=True)
-    text = read_paste(sys.stdin)
-    if interactive:
-        typer.echo(f"Received {len(text.strip())} characters.", err=True)
-    try:
-        return to_netscape(text)
-    except CookieFormatError as exc:
-        raise ConfigError(
-            f"{exc}. Paste the cookies when asked, or pass --cookies PATH to a cookies.txt"
-        ) from None
-
-
 @app.command()
 def auth(
     ctx: typer.Context,
@@ -474,8 +447,8 @@ def auth(
         typer.Option(
             "--cookies",
             help=(
-                "Netscape cookies.txt exported from a signed-in photos.google.com session "
-                "(default: ./cookies.txt; without it, the cookies are read from the terminal)."
+                "Import a Netscape cookies.txt of a signed-in photos.google.com session instead "
+                "of signing in through a browser window."
             ),
         ),
     ] = None,
@@ -492,16 +465,11 @@ def auth(
             help="Refuse the session unless it belongs to this e-mail address.",
         ),
     ] = None,
-    browser: Annotated[
-        bool,
-        typer.Option(
-            "--browser",
-            help="Open a Chrome/Chromium/Edge/Brave window, sign in there, and take its cookies.",
-        ),
-    ] = False,
     browser_path: Annotated[
         Path | None,
-        typer.Option("--browser-path", help="Browser executable for --browser (default: search)."),
+        typer.Option(
+            "--browser-path", help="Chrome/Chromium/Edge/Brave executable (default: search)."
+        ),
     ] = None,
     logout: Annotated[
         bool, typer.Option("--logout", help="Delete the stored session cookies and exit.")
@@ -515,10 +483,12 @@ def auth(
     set_: SetOpt = None,
     verbose: VerboseOpt = False,
 ) -> None:
-    """Verify a browser session and store it locally, bound to its Google account.
+    """Sign in to Google Photos in a browser window and store the session locally.
 
-    Never modifies your library. The cookies grant full access to the Google account: they are
-    copied with owner-only permissions and never logged or sent anywhere but photos.google.com.
+    Opens Chrome/Chromium/Edge/Brave with a fresh profile; you sign in there and close it. Fails
+    on a machine without a desktop. Never modifies your library. The cookies grant full access to
+    the Google account: they are kept with owner-only permissions and never logged or sent
+    anywhere but photos.google.com.
     """
     runtime: Runtime = ctx.obj
     _banner(False, "auth", read_only=True)
@@ -531,21 +501,18 @@ def auth(
             removed = store.clear()
             typer.echo("Stored session deleted." if removed else "No stored session found.")
             return 0
-        if browser and cookies is not None:
-            raise ConfigError("use either --browser or --cookies, not both")
-        if cookies is not None and not cookies.is_file():
-            raise ConfigError(f"no cookies file at {cookies}")
-        source = cookies or DEFAULT_COOKIES
-        staged = None
-        if browser:
+        if cookies is not None:
+            if browser_path is not None:
+                raise ConfigError("--browser-path has no effect with --cookies")
+            if not cookies.is_file():
+                raise ConfigError(f"no cookies file at {cookies}")
+            source, staged = cookies, None
+        else:
             try:
                 content = runtime.browser_login(browser_path, store.directory)
             except BrowserLoginError as exc:
                 raise AuthenticationError(str(exc)) from None
             staged = store.stage_cookies(content)
-            source = staged
-        elif not source.is_file():
-            staged = store.stage_cookies(_read_pasted_cookies())
             source = staged
         try:
             account = runtime.auth_verifier(source, account_index, expect_account, config)

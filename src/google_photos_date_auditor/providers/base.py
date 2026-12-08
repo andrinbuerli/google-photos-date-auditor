@@ -14,13 +14,10 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import TypeVar
 
 from google_photos_date_auditor.models import CaptureTime, ItemDetails, LibraryItem
 
 logger = logging.getLogger(__name__)
-
-T = TypeVar("T")
 
 
 class ProviderError(Exception):
@@ -215,7 +212,7 @@ class RetryPolicy:
         return cap / 2 + rng() * cap / 2
 
 
-def call_with_retry(
+def call_with_retry[T](
     fn: Callable[[], T],
     policy: RetryPolicy,
     *,
@@ -326,10 +323,10 @@ class ResilientProvider(PhotosProvider):
         """See :meth:`PhotosProvider.account`."""
         return self._inner.account
 
-    def _call(
-        self, fn: Callable[[], T], description: str, retry_on: tuple[type[TransientError], ...]
-    ) -> T:
-        def limited() -> T:
+    def _call[R](
+        self, fn: Callable[[], R], description: str, retry_on: tuple[type[TransientError], ...]
+    ) -> R:
+        def limited() -> R:
             self._limiter.acquire()
             return fn()
 

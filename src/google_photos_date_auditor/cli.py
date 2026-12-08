@@ -32,6 +32,7 @@ from google_photos_date_auditor.journal import (
     MutationJournal,
     in_doubt,
     read_journal,
+    secure_file,
 )
 from google_photos_date_auditor.models import Category
 from google_photos_date_auditor.parsers import default_registry
@@ -241,6 +242,7 @@ def _setup_logging(output_dir: Path | None, verbose: bool) -> None:
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
         handler = logging.FileHandler(output_dir / AUDIT_LOG, encoding="utf-8")
+        secure_file(output_dir / AUDIT_LOG)
         handler.setLevel(logging.DEBUG)
         handler.setFormatter(
             logging.Formatter("%(asctime)s %(levelname)s %(threadName)s %(name)s: %(message)s")
@@ -260,7 +262,7 @@ def _banner(hot: bool, command: str) -> str:
     else:
         text = (
             f"DRY RUN ({command}): nothing will be modified in Google Photos.\n"
-            "Pass --hot to apply eligible corrections."
+            "Pass --hot to actually write changes."
         )
         color = typer.colors.GREEN
     rule = "=" * 72

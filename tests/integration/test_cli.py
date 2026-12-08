@@ -362,3 +362,10 @@ def test_version() -> None:
     result = CliRunner().invoke(app, ["--version"])
     assert result.exit_code == 0
     assert result.output.strip()
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "geteuid"), reason="POSIX permissions only")
+def test_private_outputs_are_owner_only(runtime, tmp_path: Path) -> None:
+    scan(runtime, tmp_path, "--hot")
+    for name in [*EXPECTED_FILES, "mutation_journal.jsonl"]:
+        assert (tmp_path / name).stat().st_mode & 0o077 == 0, name

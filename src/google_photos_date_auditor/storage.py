@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
 
+from google_photos_date_auditor.journal import secure_file
 from google_photos_date_auditor.models import (
     AuditResult,
     CaptureTime,
@@ -130,6 +131,7 @@ class MetadataStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         self._db = sqlite3.connect(path)
+        secure_file(path)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.executescript(_SCHEMA)

@@ -78,8 +78,12 @@ class MutationJournal:
         self.account = account
         self.run_id = run_id or uuid.uuid4().hex
         self._lock = threading.Lock()
+        torn = path.exists() and path.stat().st_size > 0 and not path.read_bytes().endswith(b"\n")
         self._file = path.open("a", encoding="utf-8")
         secure_file(path)
+        if torn:
+            # A previous run crashed mid-record; terminate that line so ours stay parseable.
+            self._file.write("\n")
         self._write(
             {
                 "event": "run_start",
@@ -140,8 +144,8 @@ def _now() -> str:
 def read_journal(path: Path) -> list[dict[str, Any]]:
     """Read all records.
 
-    A torn final line (crash during a write) is ignored with a warning; any other invalid line
-    raises.
+    An incomplete record left by a crash (the last line of the file, or the last line before the
+    next run's ``run_start``) is ignored with a warning; any other invalid line raises.
 
     Raises:
         JournalError: If the file is missing or a non-final line is not valid JSON.
@@ -150,20 +154,29 @@ def read_journal(path: Path) -> list[dict[str, Any]]:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError as exc:
         raise JournalError(f"cannot read journal {path}: {exc}") from exc
-    records = []
+    records: list[dict[str, Any]] = []
+    torn: int | None = None
     for number, line in enumerate(lines, start=1):
         if not line.strip():
             continue
         try:
             record = json.loads(line)
         except json.JSONDecodeError as exc:
-            if number == len(lines):
-                logger.warning("ignoring incomplete last line %d of %s", number, path)
-                continue
-            raise JournalError(f"{path}:{number}: invalid journal record: {exc}") from exc
+            if torn is not None:
+                raise JournalError(f"{path}:{torn}: invalid journal record") from exc
+            torn = number
+            continue
         if not isinstance(record, dict):
             raise JournalError(f"{path}:{number}: journal record is not an object")
+        if torn is not None:
+            # A crash leaves at most one incomplete record, at the end of a run.
+            if record.get("event") != "run_start":
+                raise JournalError(f"{path}:{torn}: invalid journal record inside a run")
+            logger.warning("ignoring incomplete record at %s:%d (interrupted run)", path, torn)
+            torn = None
         records.append(record)
+    if torn is not None:
+        logger.warning("ignoring incomplete last record at %s:%d", path, torn)
     return records
 
 

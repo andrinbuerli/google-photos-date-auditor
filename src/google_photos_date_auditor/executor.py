@@ -45,6 +45,10 @@ class Mutation:
         filename: Filename the change was planned for; a different remote filename is a conflict.
         expected: Capture time the remote item must currently have.
         target: Capture time to write.
+        also_expected: Other current values that may be overwritten (rollback: a value observed
+            after a failed verification).
+        also_done: Other current values that count as already done (rollback: the exact
+            original when ``target`` had to be rounded to whole seconds).
     """
 
     media_key: str
@@ -52,6 +56,8 @@ class Mutation:
     filename: str
     expected: CaptureTime
     target: CaptureTime
+    also_expected: tuple[CaptureTime, ...] = ()
+    also_done: tuple[CaptureTime, ...] = ()
 
 
 class Outcome(StrEnum):
@@ -263,7 +269,7 @@ def _execute_one(
         )
         _note(hot_journal, JournalEvent.CONFLICT, result)
         return result
-    if current.capture == mutation.target:
+    if current.capture == mutation.target or current.capture in mutation.also_done:
         result = ExecutionResult(
             mutation,
             Outcome.ALREADY_APPLIED,
@@ -272,7 +278,7 @@ def _execute_one(
         )
         _note(hot_journal, JournalEvent.ALREADY_APPLIED, result)
         return result
-    if current.capture != mutation.expected:
+    if current.capture != mutation.expected and current.capture not in mutation.also_expected:
         result = ExecutionResult(
             mutation,
             Outcome.CONFLICT,

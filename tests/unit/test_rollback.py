@@ -16,6 +16,7 @@ from google_photos_date_auditor.journal import (
     in_doubt,
     read_journal,
 )
+from google_photos_date_auditor.models import CaptureTime
 from google_photos_date_auditor.providers.mock import MockItem, MockPhotosProvider
 from google_photos_date_auditor.rollback import default_rollback_journal, rollback_mutations
 from tests.conftest import zurich
@@ -148,3 +149,84 @@ def test_journal_is_owner_only(tmp_path: Path) -> None:
     path = tmp_path / "j.jsonl"
     MutationJournal(path, "apply", "acct").close()
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+# --- review findings ------------------------------------------------------------------------
+
+
+def test_rollback_restores_millisecond_original_to_whole_second(tmp_path: Path) -> None:
+    original = CaptureTime(ORIGINAL.timestamp_ms + 123, ORIGINAL.offset_seconds)
+    provider = MockPhotosProvider([MockItem("a", "f.jpg", original)])
+    journal = MutationJournal(tmp_path / "j.jsonl", "apply", "acct")
+    mutation = Mutation("a", "dedup-a", "f.jpg", original, WRITTEN)
+    execute_mutations([mutation], provider, journal, ExecutionOptions(hot=True), now=NOW)
+    journal.close()
+    (restore,) = rollback_mutations(read_journal(tmp_path / "j.jsonl"))
+    rb = MutationJournal(tmp_path / "rb.jsonl", "rollback", "acct")
+    report = execute_mutations([restore], provider, rb, ExecutionOptions(hot=True), now=NOW)
+    rb.close()
+    assert report.results[0].outcome is Outcome.APPLIED
+    assert provider.item("a").capture == ORIGINAL  # sub-second part cannot be written back
+    # Re-running rollback recognises the exact original as already restored.
+    provider.set_item(MockItem("a", "f.jpg", original))
+    again = execute_mutations([restore], provider, None, ExecutionOptions(), now=NOW)
+    assert again.results[0].outcome is Outcome.ALREADY_APPLIED
+
+
+def test_rollback_of_original_without_offset_uses_written_offset() -> None:
+    no_offset = CaptureTime(ORIGINAL.timestamp_ms, None)
+    records = [_intent("a", no_offset, WRITTEN)]
+    (restore,) = rollback_mutations(records)
+    assert restore.target == CaptureTime(ORIGINAL.timestamp_ms, WRITTEN.offset_seconds)
+    assert no_offset in restore.also_done
+
+
+def _intent(key: str, expected: CaptureTime, target: CaptureTime, event: str = "intent") -> dict:
+    return {
+        "event": event,
+        "media_key": key,
+        "dedup_key": f"dedup-{key}",
+        "filename": "f.jpg",
+        "expected": expected.to_dict(),
+        "target": target.to_dict(),
+        "observed": None,
+    }
+
+
+def test_rollback_does_not_jump_over_manual_edit_between_runs() -> None:
+    manual = zurich(2026, 11, 12, 8, 0, 0)
+    later = zurich(2026, 11, 20, 12, 0, 0)
+    records = [_intent("a", ORIGINAL, WRITTEN), _intent("a", manual, later)]
+    (restore,) = rollback_mutations(records)
+    assert restore.expected == later
+    assert restore.target == manual  # not ORIGINAL: the user's manual value is preserved
+
+
+def test_rollback_accepts_value_observed_after_failed_verification(tmp_path: Path) -> None:
+    landed = zurich(2026, 11, 10, 13, 0, 0)
+    records = [
+        _intent("a", ORIGINAL, WRITTEN),
+        {**_intent("a", ORIGINAL, WRITTEN, "verification_failed"), "observed": landed.to_dict()},
+    ]
+    (restore,) = rollback_mutations(records)
+    provider = MockPhotosProvider([MockItem("a", "f.jpg", landed)])
+    rb = MutationJournal(tmp_path / "rb.jsonl", "rollback", "acct")
+    report = execute_mutations([restore], provider, rb, ExecutionOptions(hot=True), now=NOW)
+    rb.close()
+    assert report.results[0].outcome is Outcome.APPLIED
+    assert provider.item("a").capture == ORIGINAL
+
+
+def test_torn_line_followed_by_new_run_is_tolerated(tmp_path: Path) -> None:
+    path = tmp_path / "j.jsonl"
+    journal = MutationJournal(path, "apply", "acct")
+    journal.record(JournalEvent.INTENT, Mutation("a", "d", "f", ORIGINAL, WRITTEN))
+    journal.close()
+    with path.open("a") as handle:
+        handle.write('{"event": "appl')  # crash mid-write
+    second = MutationJournal(path, "apply", "acct")
+    second.record(JournalEvent.INTENT, Mutation("b", "d", "f", ORIGINAL, WRITTEN))
+    second.close()
+    records = read_journal(path)
+    assert [r["event"] for r in records] == ["run_start", "intent", "run_start", "intent"]
+    assert {m.media_key for m in rollback_mutations(records)} == {"a", "b"}

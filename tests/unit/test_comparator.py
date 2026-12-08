@@ -274,3 +274,9 @@ def test_result_carries_archive_and_owner_flags() -> None:
         "IMG_20261128_142341.jpg", capture("2026-11-28T12:00:00"), is_archived=True, is_owned=False
     )
     assert result.is_archived and not result.is_owned
+
+
+def test_whatsapp_proposal_is_whole_second() -> None:
+    cap = CaptureTime(capture("2026-11-30T09:15:00").timestamp_ms + 123, 3600)
+    result = audit("IMG-20261129-WA0015.jpg", cap)
+    assert result.proposed == local(datetime(2026, 11, 29, 10, 15))

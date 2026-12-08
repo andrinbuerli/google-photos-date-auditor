@@ -364,7 +364,9 @@ A `change_plan.json` entry:
      `verification_failed`.
 
   An unexpected write error or a failed verification **stops all further writes** (unless you
-  pass `--set stop_on_failure=false`). The exit code is then 1.
+  pass `--set stop_on_failure=false`). The exit code is then 1. With `--num-write-workers` above 1, writes
+  that other workers had already started when the failure happened still finish (and are
+  verified and journaled). No new writes begin after that.
 
 The tool never changes image contents, embedded EXIF, filenames, albums, descriptions, sharing or
 archive status, and it never deletes anything. The only write it uses is Google Photos' "edit
@@ -442,10 +444,14 @@ category:
   `rollback` also includes in-doubt items.
 - **Rollback.** `rollback --journal photo_audit/mutation_journal.jsonl` shows what would be
   restored. Add `--hot` to restore. For an item changed several times, it goes back to the value
-  before the *first* change. Items whose current value is not the value this tool wrote are
-  skipped as conflicts.
+  before the first change of the latest unbroken chain. If you edited an item manually between
+  two runs, rollback goes back to your manual value, not past it. Items whose current value is
+  not the value this tool wrote (or the value observed after a failed verification) are skipped
+  as conflicts. The update endpoint only accepts whole seconds, so a sub-second original is
+  restored to the whole second.
 - The journal is append-only JSONL, flushed and fsynced after every record. A torn last line
-  from a crash is ignored; any other corruption is an error.
+  from a crash is ignored, including when a later run appended after it; any other
+  corruption is an error.
 
 ## Known limitations
 

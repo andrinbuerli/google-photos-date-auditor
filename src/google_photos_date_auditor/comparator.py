@@ -333,7 +333,7 @@ def _compare_date(
             difference_seconds=0.0,
             explanation=f"{parsed.explanation}; calendar date matches Google Photos",
         )
-    new_wall = datetime.combine(file_date, google_local.time().replace(tzinfo=None))
+    new_wall = datetime.combine(file_date, google_local.time().replace(tzinfo=None, microsecond=0))
     day_difference = (google_local.date() - file_date).days
     difference = float(day_difference * 86400)
     note = f"date differs by {day_difference:+d} day(s); keeping the existing time of day"

@@ -49,6 +49,7 @@ def make_runtime(mock: MockPhotosProvider, **overrides) -> Runtime:
         "now": lambda: NOW,
         "progress": False,
         "interactive": lambda: True,
+        "has_display": lambda: True,
     }
     values.update(overrides)
     return Runtime(**values)
@@ -198,3 +199,17 @@ def test_browser_path_before_a_command_points_to_auth(mock, config_home) -> None
     result = run(make_runtime(mock), [], "--browser-path", "/opt/chrome", "count")
     assert result.exit_code == EXIT_USAGE
     assert "auth --browser-path" in result.output
+
+
+def test_headless_shell_walks_through_remote_sign_in(mock, config_home) -> None:
+    remote = []
+
+    def remote_login(browser_path, auth_dir, port):
+        remote.append((browser_path, port))
+        return NETSCAPE
+
+    runtime = make_runtime(mock, has_display=lambda: False, remote_login=remote_login)
+    result = run(runtime, ["auth", "quit"], "--browser-path", "/opt/chrome")
+    assert result.exit_code == 0, result.output
+    assert remote == [(Path("/opt/chrome"), 3333)] * 2
+    assert "Signed in as me@example.com" in result.output

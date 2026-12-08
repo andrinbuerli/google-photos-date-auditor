@@ -48,9 +48,32 @@ different account. `auth --logout` deletes the stored cookies.
 
 ### On a headless machine (server, NAS, SSH-only)
 
-`auth` fails on a machine without a desktop, because there is nowhere to show the sign-in
-window. Connect with `ssh -X` to show it on your own screen, or import a session file you made
-elsewhere with `auth --cookies PATH` (a Netscape `cookies.txt`).
+Without a desktop, `auth` runs the sign-in browser on the server itself, on an invisible virtual
+screen, and you use it from your own computer's browser through an SSH tunnel. Install the two
+programs this needs, besides Chrome or Chromium, once:
+
+```bash
+sudo apt install xvfb x11vnc                   # Debian/Ubuntu
+sudo dnf install xorg-x11-server-Xvfb x11vnc   # Fedora
+```
+
+Then run `google-photos-date-auditor` (or `auth`) over SSH. It prints three steps with the exact
+commands for your connection:
+
+1. On your own computer, run the printed `ssh -N -L 3333:localhost:3333 you@server` in a second
+   terminal (PowerShell works) and leave it running.
+2. Open the printed `http://localhost:3333/?token=...` link in your browser.
+3. Sign in to Google Photos there, wait for your library, and click **Done**.
+
+The browser on the server is an ordinary Chrome; nothing is typed or clicked for you. To paste a
+password from your password manager, use the "Type into the browser" field above the page.
+The page is reachable only through the tunnel (it listens on 127.0.0.1), and only with the
+link printed for this sign-in. The virtual screen accepts only this tool's own programs, and everything (screen,
+viewer, browser profile) is removed when you're done. `--port N` or `--set remote_port=N`
+picks another port, and `auth --remote` uses this mode on a machine with a desktop too.
+
+You can also import a session file made elsewhere with `auth --cookies PATH` (a Netscape
+`cookies.txt`).
 
 Google may sign out a session it sees from a new IP address. If `auth` or a later run fails with
 exit code 3, run `auth` again.
@@ -261,5 +284,6 @@ All tests run offline with a mock provider. To add a backend, implement `PhotosP
 `providers/` and pass it in through `cli.Runtime`. Work on a branch: CI must pass and nobody
 pushes to `main`.
 
-Licence: MIT. All dependencies (gpwc, requests, lxml, typer, tqdm, hydra-core, platformdirs,
+Licence: MIT. The bundled noVNC viewer (`remote_viewer/novnc/`) is MPL-2.0, with pako (MIT).
+All dependencies (gpwc, requests, lxml, typer, tqdm, hydra-core, platformdirs,
 tzdata) use compatible licences.

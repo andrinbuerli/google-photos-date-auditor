@@ -361,24 +361,115 @@ def test_auth_with_explicit_missing_cookies_file_does_not_read_stdin(tmp_path: P
     assert "no cookies file" in result.output
 
 
-def test_auth_on_headless_machine_fails_without_reading_stdin(tmp_path: Path, monkeypatch) -> None:
+NETSCAPE = "# Netscape HTTP Cookie File\n.google.com\tTRUE\t/\tTRUE\t\tSID\tremote-secret\n"
+
+
+def no_local_browser(browser_path, auth_dir):
+    raise AssertionError("no local browser window without a desktop")
+
+
+def test_auth_without_desktop_signs_in_remotely(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "cookies.txt").write_text("# Netscape HTTP Cookie File\n")  # never used implicitly
-    for name in ("DISPLAY", "WAYLAND_DISPLAY"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr("sys.platform", "linux")
-    verified = []
-    result = CliRunner().invoke(
-        app,
-        ["auth", "--auth-dir", str(tmp_path / "auth")],
-        obj=Runtime(auth_verifier=lambda *a: verified.append(a) or "x", progress=False),
-        input="SID=pasted\n",
+    remote_calls = []
+
+    def remote_login(browser_path, auth_dir, port):
+        remote_calls.append((browser_path, auth_dir, port))
+        return NETSCAPE
+
+    runtime = Runtime(
+        auth_verifier=lambda *args: "me@example.com",
+        browser_login=no_local_browser,
+        remote_login=remote_login,
+        has_display=lambda: False,
+        progress=False,
     )
+    auth_dir = tmp_path / "auth"
+    result = CliRunner().invoke(
+        app, ["auth", "--auth-dir", str(auth_dir)], obj=runtime, input="SID=pasted\n"
+    )
+    assert result.exit_code == 0, result.output
+    assert remote_calls == [(None, auth_dir, 3333)]
+    assert (auth_dir / "cookies.txt").read_text() == NETSCAPE
+    assert "remote-secret" not in result.output
+    invoke(runtime, "auth", "--auth-dir", str(auth_dir), "--port", "4444")
+    invoke(runtime, "auth", "--auth-dir", str(auth_dir), "--set", "remote_port=5555")
+    assert [port for *_, port in remote_calls] == [3333, 4444, 5555]
+
+
+def test_auth_remote_flag_works_on_a_desktop_too(tmp_path: Path) -> None:
+    ports = []
+    runtime = Runtime(
+        auth_verifier=lambda *args: "me@example.com",
+        browser_login=no_local_browser,
+        remote_login=lambda browser_path, auth_dir, port: ports.append(port) or NETSCAPE,
+        has_display=lambda: True,
+        progress=False,
+    )
+    result = invoke(runtime, "auth", "--remote", "--auth-dir", str(tmp_path / "a"))
+    assert result.exit_code == 0, result.output
+    assert ports == [3333]
+
+
+def test_auth_remote_failure_is_an_auth_error_and_stores_nothing(tmp_path: Path) -> None:
+    from google_photos_date_auditor.providers.browser_login import BrowserLoginError
+
+    def remote_login(browser_path, auth_dir, port):
+        raise BrowserLoginError("needs Xvfb and x11vnc here; install with 'sudo apt install'")
+
+    verified = []
+    runtime = Runtime(
+        auth_verifier=lambda *a: verified.append(a) or "x",
+        remote_login=remote_login,
+        has_display=lambda: False,
+        progress=False,
+    )
+    result = invoke(runtime, "auth", "--auth-dir", str(tmp_path / "auth"))
     assert result.exit_code == 3
-    assert "no desktop" in result.output
-    assert "paste" not in result.output.lower()
+    assert "sudo apt install" in result.output
     assert verified == []
     assert not (tmp_path / "auth" / "cookies.txt").exists()
+
+
+def test_auth_remote_and_cookies_are_exclusive(tmp_path: Path) -> None:
+    cookies = tmp_path / "c.txt"
+    cookies.write_text(NETSCAPE)
+    result = invoke(Runtime(progress=False), "auth", "--remote", "--cookies", str(cookies))
+    assert result.exit_code == 2
+    assert "--remote" in result.output
+
+
+def test_remote_sign_in_walks_the_person_through_every_step(tmp_path: Path, monkeypatch) -> None:
+    import google_photos_date_auditor.cli as cli
+
+    monkeypatch.setenv("SSH_CONNECTION", "10.1.2.3 51000 10.0.0.5 2222")
+    monkeypatch.setattr(cli, "find_browser", lambda path: Path("/usr/bin/chromium"))
+    monkeypatch.setattr(cli, "find_remote_tools", lambda: "tools")
+    monkeypatch.setattr(cli.getpass, "getuser", lambda: "abl")
+    seen = {}
+
+    def sign_in_remotely(browser, profile, workdir, *, port, on_ready, on_connect, tools):
+        seen.update(port=port, tools=tools, workdir=workdir)
+        on_ready(f"http://localhost:{port}/?token=one-time-token")
+        on_connect()
+        return NETSCAPE
+
+    monkeypatch.setattr(cli, "sign_in_remotely", sign_in_remotely)
+    runtime = Runtime(
+        auth_verifier=lambda *args: "me@example.com", has_display=lambda: False, progress=False
+    )
+    auth_dir = tmp_path / "auth"
+    result = invoke(runtime, "auth", "--auth-dir", str(auth_dir), "--port", "3456")
+    assert result.exit_code == 0, result.output
+    out = result.output
+    steps = [out.index(f"Step {n} of 3") for n in (1, 2, 3)]
+    assert steps == sorted(steps)
+    assert "ssh -N -L 3456:localhost:3456 -p 2222 abl@10.0.0.5" in out
+    assert "http://localhost:3456/?token=one-time-token" in out
+    assert "Done" in out and "connected" in out
+    assert out.index("connected") > steps[2]
+    assert "Authenticated as me@example.com" in out
+    assert seen == {"port": 3456, "tools": "tools", "workdir": auth_dir / "remote"}
 
 
 def test_mock_provider_from_config(tmp_path: Path) -> None:
@@ -435,7 +526,12 @@ def test_auth_signs_in_with_browser_by_default(tmp_path: Path, monkeypatch) -> N
         return "me@example.com"
 
     auth_dir = tmp_path / "auth"
-    runtime = Runtime(auth_verifier=verifier, browser_login=browser_login, progress=False)
+    runtime = Runtime(
+        auth_verifier=verifier,
+        browser_login=browser_login,
+        has_display=lambda: True,
+        progress=False,
+    )
     result = invoke(runtime, "auth", "--browser-path", "/opt/chrome", "--auth-dir", str(auth_dir))
     assert result.exit_code == 0, result.output
     assert logins == [(Path("/opt/chrome"), auth_dir)]
@@ -452,7 +548,7 @@ def test_auth_browser_failure_is_an_auth_error(tmp_path: Path) -> None:
         raise BrowserLoginError("the browser was closed before you signed in")
 
     result = invoke(
-        Runtime(browser_login=browser_login, progress=False),
+        Runtime(browser_login=browser_login, has_display=lambda: True, progress=False),
         "auth",
         "--auth-dir",
         str(tmp_path / "auth"),

@@ -6,7 +6,9 @@ is DRY RUN unless ``--hot`` is passed, and says so prominently on stderr.
 
 from __future__ import annotations
 
+import getpass
 import logging
+import os
 import signal
 import sys
 import time
@@ -63,6 +65,11 @@ from google_photos_date_auditor.providers.browser_login import (
 )
 from google_photos_date_auditor.providers.google_photos import AuthStore, GooglePhotosProvider
 from google_photos_date_auditor.providers.mock import MockPhotosProvider
+from google_photos_date_auditor.providers.remote_login import (
+    find_remote_tools,
+    sign_in_remotely,
+    ssh_tunnel_command,
+)
 from google_photos_date_auditor.reporting import (
     ALL_RESULTS,
     AUDIT_LOG,
@@ -141,6 +148,74 @@ def _browser_login(browser_path: Path | None, auth_dir: Path) -> str:
     )
 
 
+REMOTE_INTRO = """\
+This machine has no desktop, so the sign-in browser runs here and you use it from your own
+computer, through an SSH tunnel and a page in your browser. Nothing is typed or clicked for you.
+"""
+
+REMOTE_STEPS = """
+  Step 1 of 3  On your own computer, open a second terminal (PowerShell is fine) and run:
+
+      {ssh}
+
+               It logs in like your usual ssh, then shows nothing: leave it running.
+               If you normally connect another way (a host alias, a jump host with -J), use
+               that instead of {target} and keep "-N -L {port}:localhost:{port}".{local_note}
+
+  Step 2 of 3  On your computer, open this link in your browser (valid for this sign-in only):
+
+      {url}
+
+  Step 3 of 3  Sign in to Google Photos on that page and wait until your library shows.
+               Then click "Done" at the top of the page.
+
+Waiting for you (Ctrl+C cancels)..."""
+
+LOCAL_NOTE = """
+               (If you are sitting at this machine, skip this step.)"""
+
+
+def _has_display() -> bool:
+    """Default :attr:`Runtime.has_display`: whether a local sign-in window can be shown."""
+    try:
+        require_display()
+    except BrowserLoginError:
+        return False
+    return True
+
+
+def _remote_login(browser_path: Path | None, auth_dir: Path, port: int) -> str:
+    """Default :attr:`Runtime.remote_login`: guide the person through remote sign-in.
+
+    Raises:
+        BrowserLoginError: If no browser, Xvfb or x11vnc is installed, the port is busy, or no
+            signed-in session could be read.
+    """
+    browser = find_browser(browser_path)
+    tools = find_remote_tools()
+    typer.echo(REMOTE_INTRO, err=True)
+    ssh = ssh_tunnel_command(port, user=getpass.getuser())
+    target = ssh.rsplit(" ", 1)[1]
+
+    def ready(url: str) -> None:
+        # The link holds a one-time token: shown on the terminal only, never logged.
+        note = "" if os.environ.get("SSH_CONNECTION") else LOCAL_NOTE
+        steps = REMOTE_STEPS.format(ssh=ssh, target=target, port=port, url=url, local_note=note)
+        typer.echo(steps, err=True)
+
+    return sign_in_remotely(
+        browser,
+        profile_dir_for(browser, auth_dir),
+        auth_dir / "remote",
+        port=port,
+        on_ready=ready,
+        on_connect=lambda: typer.echo(
+            "Your browser is connected. Sign in there, then click Done.", err=True
+        ),
+        tools=tools,
+    )
+
+
 @dataclass
 class Runtime:
     """Injected dependencies (tests replace these through ``CliRunner.invoke(obj=...)``).
@@ -150,6 +225,9 @@ class Runtime:
         auth_verifier: Validates a cookies file; returns the signed-in account.
         browser_login: Opens a browser for sign-in (browser path or None to search, auth
             directory) and returns the session as cookies.txt content.
+        remote_login: Like ``browser_login``, but runs the browser on a virtual display shown
+            in the person's own browser through an SSH tunnel (third argument: port).
+        has_display: Whether a local sign-in window can be shown (else remote sign-in is used).
         now: Current time.
         progress: Whether to show progress bars.
         interactive: Whether a person is at a terminal (decides what no arguments do).
@@ -171,6 +249,10 @@ class Runtime:
     browser_login: Callable[[Path | None, Path], str] = field(
         default=lambda browser_path, auth_dir: _browser_login(browser_path, auth_dir)
     )
+    remote_login: Callable[[Path | None, Path, int], str] = field(
+        default=lambda browser_path, auth_dir, port: _remote_login(browser_path, auth_dir, port)
+    )
+    has_display: Callable[[], bool] = field(default=lambda: _has_display())
     now: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
     progress: bool = True
     interactive: Callable[[], bool] = field(
@@ -511,6 +593,25 @@ def auth(
             "--browser-path", help="Chrome/Chromium/Edge/Brave executable (default: search)."
         ),
     ] = None,
+    remote: Annotated[
+        bool,
+        typer.Option(
+            "--remote",
+            help=(
+                "Run the sign-in browser here and use it from your own computer's browser "
+                "through an SSH tunnel (the default without a desktop; needs Xvfb and x11vnc)."
+            ),
+        ),
+    ] = False,
+    port: Annotated[
+        int | None,
+        typer.Option(
+            "--port",
+            min=1,
+            max=65535,
+            help="Port on 127.0.0.1 for remote sign-in (default: 3333).",
+        ),
+    ] = None,
     logout: Annotated[
         bool, typer.Option("--logout", help="Delete the stored session cookies and exit.")
     ] = False,
@@ -525,8 +626,10 @@ def auth(
 ) -> None:
     """Sign in to Google Photos in a browser window and store the session locally.
 
-    Opens Chrome/Chromium/Edge/Brave with a fresh profile; you sign in there and close it. Fails
-    on a machine without a desktop. Never modifies your library. The cookies grant full access to
+    Opens Chrome/Chromium/Edge/Brave with a fresh profile; you sign in there and close it. On a
+    machine without a desktop (or with --remote) that browser runs on a virtual display instead,
+    and the steps to use it from your own computer through an SSH tunnel are printed. Never
+    modifies your library. The cookies grant full access to
     the Google account: they are kept with owner-only permissions and never logged or sent
     anywhere but photos.google.com.
     """
@@ -535,21 +638,26 @@ def auth(
     _setup_logging(None, verbose)
 
     def body() -> int:
-        config = _config(set_, auth_dir=auth_dir)
+        config = _config(set_, auth_dir=auth_dir, remote_port=port)
         store = AuthStore(config.auth_dir)
         if logout:
             removed = store.clear()
             typer.echo("Stored session deleted." if removed else "No stored session found.")
             return 0
         if cookies is not None:
-            if browser_path is not None:
-                raise ConfigError("--browser-path has no effect with --cookies")
+            if browser_path is not None or remote:
+                raise ConfigError("--browser-path and --remote have no effect with --cookies")
             if not cookies.is_file():
                 raise ConfigError(f"no cookies file at {cookies}")
             source, staged = cookies, None
         else:
             try:
-                content = runtime.browser_login(browser_path, store.directory)
+                if remote or not runtime.has_display():
+                    content = runtime.remote_login(
+                        browser_path, store.directory, config.remote_port
+                    )
+                else:
+                    content = runtime.browser_login(browser_path, store.directory)
             except BrowserLoginError as exc:
                 raise AuthenticationError(str(exc)) from None
             staged = store.stage_cookies(content)

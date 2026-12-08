@@ -345,9 +345,11 @@ def _execute(
         summary.in_doubt_from_previous_runs = len(doubtful)
         if doubtful:
             logger.warning(
-                "%d write(s) in %s were interrupted before verification; their current remote "
-                "values are re-checked before anything else is written",
+                "%d write(s) in %s were interrupted before verification. Items in this run are "
+                "re-read before writing; for others, 'rollback --journal %s' re-checks and "
+                "restores them",
                 len(doubtful),
+                journal_path,
                 journal_path,
             )
     progress = Progress(runtime.progress)

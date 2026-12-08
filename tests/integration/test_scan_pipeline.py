@@ -240,3 +240,51 @@ def test_rescan_after_correction_detects_match(tmp_path: Path) -> None:
         results = {r.media_key: r for r in store.iter_results(scan.scan_id)}
     assert results["date-off"].category is Category.MATCH
     assert isinstance(results["date-off"].google_time, CaptureTime)
+
+
+def test_resume_with_expired_page_token_falls_back_to_timestamp(tmp_path: Path) -> None:
+    from google_photos_date_auditor.providers import ProviderError
+
+    provider = MockPhotosProvider(big_library(50), page_size=10)
+    original = provider.list_library_page
+    calls = 0
+
+    def interrupt_then_expire(cursor: PageCursor):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise KeyboardInterrupt
+        if calls == 4:
+            assert cursor.page_id is not None
+            raise ProviderError("page token expired")
+        return original(cursor)
+
+    provider.list_library_page = interrupt_then_expire  # type: ignore[method-assign]  # inject failures
+    with MetadataStore(tmp_path / "m.sqlite") as store:
+        s = scanner(store, provider)
+        scan = s.prepare(ScanOptions(ScanScope()))
+        with pytest.raises(KeyboardInterrupt):
+            s.enumerate(scan)
+        resumed = s.prepare(ScanOptions(ScanScope(), resume=True))
+        assert s.enumerate(resumed) == 50
+
+
+def test_expired_token_outside_resume_is_an_error(tmp_path: Path) -> None:
+    from google_photos_date_auditor.providers import ProviderError
+
+    provider = MockPhotosProvider(big_library(30), page_size=10)
+    original = provider.list_library_page
+
+    def fail_second(cursor: PageCursor):
+        if cursor.page_id:
+            raise ProviderError("empty page mid-listing")
+        return original(cursor)
+
+    provider.list_library_page = fail_second  # type: ignore[method-assign]  # inject failures
+    with MetadataStore(tmp_path / "m.sqlite") as store:
+        s = scanner(store, provider)
+        scan = s.prepare(ScanOptions(ScanScope()))
+        with pytest.raises(ProviderError):
+            s.enumerate(scan)
+        latest = store.latest_scan()
+        assert latest is not None and not latest.enumeration_complete

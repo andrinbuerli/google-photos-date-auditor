@@ -23,7 +23,7 @@ from google_photos_date_auditor.models import (
 )
 from google_photos_date_auditor.parsers import ParserRegistry
 from google_photos_date_auditor.progress import Progress
-from google_photos_date_auditor.providers.base import PageCursor, PhotosProvider
+from google_photos_date_auditor.providers.base import PageCursor, PhotosProvider, ProviderError
 from google_photos_date_auditor.storage import MetadataStore, ScanScope, ScanState
 
 logger = logging.getLogger(__name__)
@@ -163,9 +163,21 @@ class Scanner:
         cursor = scan.cursor or PageCursor(
             before_ms=scope.to_ms - 1 if scope.to_ms is not None else None
         )
+        resuming = scan.cursor is not None
         with self._progress.counter("Enumerating library", initial=count) as bar:
             while True:
-                page = provider.list_library_page(cursor)
+                try:
+                    page = provider.list_library_page(cursor)
+                except ProviderError:
+                    if not (resuming and cursor.page_id and cursor.before_ms is not None):
+                        raise
+                    # A page token saved before an interruption may have expired. Continue from
+                    # the timestamp instead; including that instant again only adds duplicates,
+                    # which the cache de-duplicates.
+                    logger.warning("saved page token rejected; resuming from its timestamp")
+                    cursor = PageCursor(page_id=None, before_ms=cursor.before_ms + 1)
+                    page = provider.list_library_page(cursor)
+                resuming = False
                 items, reached_lower = self._in_scope(page.items, scope)
                 if scope.max_images is not None:
                     items, reached_limit = _limit_images(items, scope.max_images - count)

@@ -48,13 +48,18 @@ different account. `auth --logout` deletes the stored cookies.
 
 ### On a headless machine (server, NAS, SSH-only)
 
-Without a desktop, `auth` runs the sign-in browser on the server itself, on an invisible virtual
-screen, and you use it from your own computer's browser through an SSH tunnel. Install the two
-programs this needs, besides Chrome or Chromium, once:
+Without a desktop, and in every SSH session (even with X11 forwarding), `auth` runs the sign-in
+browser on the server itself, on an invisible virtual screen, and you use it from your own
+computer's browser through an SSH tunnel. The server needs Chrome or Chromium plus two small
+programs, installed once:
 
 ```bash
-sudo apt install xvfb x11vnc                   # Debian/Ubuntu
-sudo dnf install xorg-x11-server-Xvfb x11vnc   # Fedora
+# Debian/Ubuntu: Google Chrome (Ubuntu's own chromium-browser is a snap, which also works)
+wget https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+sudo apt install ./google-chrome-stable_current_amd64.deb xvfb x11vnc
+
+# Fedora
+sudo dnf install chromium xorg-x11-server-Xvfb x11vnc
 ```
 
 Then run `google-photos-date-auditor` (or `auth`) over SSH. It prints three steps with the exact

@@ -176,12 +176,29 @@ LOCAL_NOTE = """
 
 
 def _has_display() -> bool:
-    """Default :attr:`Runtime.has_display`: whether a local sign-in window can be shown."""
+    """Default :attr:`Runtime.has_display`: whether a local sign-in window can be shown.
+
+    Never inside an SSH session: a window there opens on this machine's screen or, with X11
+    forwarding, slowly and only if the person's computer runs an X server, so remote sign-in
+    is used instead.
+    """
+    if os.environ.get("SSH_CONNECTION"):
+        return False
     try:
         require_display()
     except BrowserLoginError:
         return False
     return True
+
+
+def remote_workdir_for(browser: Path, auth_dir: Path) -> Path:
+    """Private directory for remote sign-in's X cookie, readable by ``browser``.
+
+    ``auth_dir/remote`` normally; next to the browser profile for a snap-packaged browser,
+    which cannot read hidden directories in the home folder.
+    """
+    profile = profile_dir_for(browser, auth_dir)
+    return auth_dir / "remote" if profile.parent == auth_dir else profile.parent / "gpda-remote"
 
 
 def _remote_login(browser_path: Path | None, auth_dir: Path, port: int) -> str:
@@ -206,7 +223,7 @@ def _remote_login(browser_path: Path | None, auth_dir: Path, port: int) -> str:
     return sign_in_remotely(
         browser,
         profile_dir_for(browser, auth_dir),
-        auth_dir / "remote",
+        remote_workdir_for(browser, auth_dir),
         port=port,
         on_ready=ready,
         on_connect=lambda: typer.echo(

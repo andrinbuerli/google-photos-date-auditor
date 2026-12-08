@@ -100,8 +100,8 @@ def require_display(environ: Mapping[str, str] | None = None, platform: str | No
         return
     raise BrowserLoginError(
         "auth needs a desktop to open the Google sign-in window, and this session has no desktop "
-        "(no DISPLAY or WAYLAND_DISPLAY); run auth on a computer with a desktop, or over "
-        "'ssh -X', or import a session file with --cookies PATH"
+        "(no DISPLAY or WAYLAND_DISPLAY); use 'auth --remote' to sign in from your own "
+        "computer's browser, or import a session file with --cookies PATH"
     )
 
 

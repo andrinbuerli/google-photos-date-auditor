@@ -555,3 +555,33 @@ def test_auth_browser_failure_is_an_auth_error(tmp_path: Path) -> None:
     )
     assert result.exit_code == 3
     assert "closed before you signed in" in result.output
+
+
+def test_ssh_sessions_use_remote_sign_in_even_with_x_forwarding(monkeypatch) -> None:
+    from google_photos_date_auditor.cli import _has_display
+
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setenv("DISPLAY", "localhost:10.0")  # ssh -X / -Y
+    monkeypatch.setenv("SSH_CONNECTION", "10.1.2.3 51000 10.0.0.5 22")
+    assert not _has_display()
+    monkeypatch.delenv("SSH_CONNECTION")
+    assert _has_display()
+    monkeypatch.delenv("DISPLAY")
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    assert not _has_display()
+
+
+def test_remote_sign_in_keeps_its_files_where_a_snap_browser_can_read_them(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import google_photos_date_auditor.cli as cli
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    snap = Path("/snap/bin/chromium")
+    monkeypatch.setattr(Path, "resolve", lambda self: Path("/snap/chromium/3000/usr/lib/chromium"))
+    common = tmp_path / "snap" / "chromium" / "common"
+    assert cli.remote_workdir_for(snap, tmp_path / "auth") == common / "gpda-remote"
+    monkeypatch.undo()
+    assert cli.remote_workdir_for(Path("/usr/bin/google-chrome"), tmp_path / "auth") == (
+        tmp_path / "auth" / "remote"
+    )

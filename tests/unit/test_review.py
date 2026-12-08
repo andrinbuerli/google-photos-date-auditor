@@ -1,0 +1,204 @@
+import csv
+import json
+import stat
+import sys
+from pathlib import Path
+
+import pytest
+
+from google_photos_date_auditor.models import RESULT_COLUMNS
+from google_photos_date_auditor.review import (
+    ReviewError,
+    format_review,
+    human_difference,
+    load_review,
+    page_text,
+    select,
+)
+
+ROWS = [
+    {
+        "media_key": "k-old",
+        "filename": "IMG_20200101_120000.jpg",
+        "url": "https://photos.google.com/photo/k-old",
+        "category": "DATE_MISMATCH",
+        "convention": "camera",
+        "confidence": "high",
+        "timezone_assumption": "Europe/Zurich",
+        "google_time": "2020-01-08T12:00:00.000+01:00",
+        "filename_time": "2020-01-01T12:00:00+01:00",
+        "difference_seconds": "604800.000",
+        "proposed_time": "2020-01-01T12:00:00.000+01:00",
+        "explanation": "Google's date is 7 days after the filename's",
+    },
+    {
+        "media_key": "k-new",
+        "filename": "PXL_20260101_080000000.jpg",
+        "url": "https://photos.google.com/photo/k-new",
+        "category": "TIME_MISMATCH",
+        "convention": "pixel",
+        "confidence": "high",
+        "timezone_assumption": "UTC",
+        "google_time": "2026-01-01T12:00:00.000+01:00",
+        "filename_time": "2026-01-01T08:00:00+00:00",
+        "difference_seconds": "10800.000",
+        "proposed_time": "2026-01-01T09:00:00.000+01:00",
+        "explanation": "3 hours apart",
+    },
+    {
+        "media_key": "k-wa",
+        "filename": "IMG-20250505-WA0001.jpg",
+        "url": "https://photos.google.com/photo/k-wa",
+        "category": "LOW_CONFIDENCE",
+        "convention": "whatsapp",
+        "confidence": "medium",
+        "timezone_assumption": "",
+        "google_time": "2025-05-04T18:00:00.000+02:00",
+        "filename_time": "2025-05-05",
+        "difference_seconds": "-86400.000",
+        "proposed_time": "",
+        "explanation": "WhatsApp dates may be the day the image was received",
+    },
+]
+PLAN_ENTRIES = {"k-old": (True, None), "k-new": (False, "needs --include-uncertain")}
+
+
+def write_audit(directory: Path, plan: bool = True) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "mismatches.csv").open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=RESULT_COLUMNS)
+        writer.writeheader()
+        for row in ROWS:
+            writer.writerow({column: row.get(column, "") for column in RESULT_COLUMNS})
+    if plan:
+        entries = [
+            {"media_key": key, "eligible": eligible, "ineligible_reason": reason}
+            for key, (eligible, reason) in PLAN_ENTRIES.items()
+        ]
+        (directory / "change_plan.json").write_text(json.dumps({"entries": entries}))
+    return directory
+
+
+def keys(items) -> list[str]:
+    return [item.media_key for item in items]
+
+
+def test_missing_audit_explains(tmp_path: Path) -> None:
+    with pytest.raises(ReviewError, match="no audit .* run 'audit'"):
+        load_review(tmp_path)
+
+
+def test_items_join_the_plan(tmp_path: Path) -> None:
+    items = {item.media_key: item for item in load_review(write_audit(tmp_path))}
+    assert items["k-old"].eligible is True
+    assert items["k-new"].eligible is False
+    assert items["k-new"].ineligible_reason == "needs --include-uncertain"
+    assert items["k-wa"].eligible is None and items["k-wa"].proposed_time == ""
+
+
+def test_without_plan_fixes_are_unknown(tmp_path: Path) -> None:
+    items = load_review(write_audit(tmp_path, plan=False))
+    assert all(item.eligible is None for item in items)
+
+
+def test_default_order_is_newest_first_like_git_log(tmp_path: Path) -> None:
+    items = load_review(write_audit(tmp_path))
+    assert keys(select(items)) == ["k-new", "k-wa", "k-old"]
+    assert keys(select(items, sort="difference")) == ["k-old", "k-wa", "k-new"]  # 7d, 1d, 3h
+
+
+@pytest.mark.parametrize(
+    ("show", "expected"),
+    [("fixes", ["k-new", "k-old"]), ("eligible", ["k-old"]), ("blocked", ["k-new", "k-wa"])],
+)
+def test_show_filters(tmp_path: Path, show: str, expected: list[str]) -> None:
+    assert keys(select(load_review(write_audit(tmp_path)), show=show)) == expected
+
+
+def test_category_filter_ignores_case(tmp_path: Path) -> None:
+    items = load_review(write_audit(tmp_path))
+    assert keys(select(items, categories={"low_confidence", "date_mismatch"})) == ["k-wa", "k-old"]
+
+
+def test_unknown_filters_are_errors(tmp_path: Path) -> None:
+    items = load_review(write_audit(tmp_path))
+    with pytest.raises(ReviewError, match="unknown category 'BOGUS'"):
+        select(items, categories={"bogus"})
+    with pytest.raises(ReviewError, match="--show"):
+        select(items, show="some")
+    with pytest.raises(ReviewError, match="--sort"):
+        select(items, sort="size")
+
+
+def test_sample_is_random_but_repeatable_with_a_seed(tmp_path: Path) -> None:
+    items = load_review(write_audit(tmp_path)) * 20  # 60 entries
+    first = select(items, sample=5, seed=7)
+    assert len(first) == 5
+    assert keys(first) == keys(select(items, sample=5, seed=7))
+    assert len(select(items, sample=500)) == 60
+    dated = [item.google_time for item in first]
+    assert dated == sorted(dated, reverse=True)  # a sample is still shown newest first
+
+
+def test_human_difference() -> None:
+    assert human_difference(604800) == "Google is 7d 0h 00m 00s later than the filename"
+    assert human_difference(-3723.5) == "Google is 1h 02m 03.5s earlier than the filename"
+    assert human_difference(0.25) == "Google is 0.25s later than the filename"
+    assert human_difference(None) == "not comparable"
+
+
+def test_entries_read_like_git_log(tmp_path: Path) -> None:
+    items = load_review(write_audit(tmp_path))
+    text = format_review(select(items), total=len(items), color=False)
+    assert text.splitlines()[0] == "3 of 3 mismatches from the last audit, newest first"
+    first = text.index("photo IMG-20250505")
+    second = text.index("photo IMG_20200101")
+    assert first < second
+    old = text[second:]
+    assert "Google:    2020-01-08 12:00:00 +01:00" in old
+    assert (
+        "Filename:  2020-01-01 12:00:00 +01:00  (camera, high confidence)\nRead as:   Europe/Zurich"
+        in old
+    )
+    assert "Fix:       2020-01-01 12:00:00 +01:00  will be applied by 'fix'" in old
+    assert "Link:      https://photos.google.com/photo/k-old" in old
+    assert "    Google's date is 7 days after the filename's" in old
+    assert "not applied: needs --include-uncertain" in text
+    assert "no fix proposed" in text
+    assert "\x1b[" not in text
+    assert "\x1b[" in format_review(select(items), total=3, color=True)
+
+
+def test_empty_selection_says_so(tmp_path: Path) -> None:
+    text = format_review([], total=3, color=False)
+    assert "0 of 3" in text
+
+
+# --- pager ----------------------------------------------------------------------------------------
+
+
+def fake_pager(tmp_path: Path) -> Path:
+    script = tmp_path / "pager"
+    script.write_text(
+        f"#!{sys.executable}\nimport os, sys\n"
+        f"open({str(tmp_path / 'paged.txt')!r}, 'w').write(os.environ.get('LESS', '') + '|' + "
+        "sys.stdin.read())\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return script
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake pager is a POSIX script")
+def test_terminal_output_goes_through_the_pager(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("PAGER", str(fake_pager(tmp_path)))
+    monkeypatch.delenv("LESS", raising=False)
+    page_text("hello\n", terminal=True)
+    assert (tmp_path / "paged.txt").read_text() == "FRX|hello\n"  # like git: quit if one screen
+    assert capsys.readouterr().out == ""
+
+
+def test_pipes_and_missing_pagers_get_plain_output(tmp_path: Path, monkeypatch, capsys) -> None:
+    page_text("plain\n", terminal=False)
+    monkeypatch.setenv("PAGER", str(tmp_path / "no-such-pager"))
+    page_text("still plain\n", terminal=True)
+    assert capsys.readouterr().out == "plain\nstill plain\n"

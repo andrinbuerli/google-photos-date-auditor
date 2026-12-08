@@ -585,3 +585,41 @@ def test_remote_sign_in_keeps_its_files_where_a_snap_browser_can_read_them(
     assert cli.remote_workdir_for(Path("/usr/bin/google-chrome"), tmp_path / "auth") == (
         tmp_path / "auth" / "remote"
     )
+
+
+def test_review_pages_through_the_last_audit_offline(runtime, mock, tmp_path: Path) -> None:
+    scan(runtime, tmp_path)
+    offline = Runtime(provider_factory=no_network, now=lambda: NOW, progress=False)
+    result = invoke(offline, "review", "--output-dir", str(tmp_path))
+    assert result.exit_code == 0, result.output
+    assert "mismatches from the last audit, newest first" in result.output
+    assert "photo IMG_20261127_101500.jpg (DATE_MISMATCH)" in result.output
+    assert "will be applied by 'fix'" in result.output
+    assert "\x1b[" not in result.output  # no colours when not on a terminal
+    eligible = invoke(offline, "review", "--output-dir", str(tmp_path), "--show", "eligible")
+    assert "not applied" not in eligible.output and "no fix proposed" not in eligible.output
+    sample = invoke(
+        offline, "review", "--output-dir", str(tmp_path), "--sample", "2", "--seed", "1"
+    )
+    assert sample.output.count("\nphoto ") == 2
+    assert (
+        sample.output
+        == invoke(
+            offline, "review", "--output-dir", str(tmp_path), "--sample", "2", "--seed", "1"
+        ).output
+    )
+    largest = invoke(offline, "review", "--output-dir", str(tmp_path), "--sort", "difference")
+    assert "largest difference first" in largest.output
+    assert mock.write_calls == []
+
+
+def no_network(config):
+    raise AssertionError("review must not contact Google Photos")
+
+
+def test_review_errors(runtime, tmp_path: Path) -> None:
+    missing = invoke(runtime, "review", "--output-dir", str(tmp_path))
+    assert missing.exit_code == 2 and "run 'audit'" in missing.output
+    scan(runtime, tmp_path)
+    bogus = invoke(runtime, "review", "--output-dir", str(tmp_path), "--category", "bogus")
+    assert bogus.exit_code == 2 and "unknown category 'BOGUS'" in bogus.output

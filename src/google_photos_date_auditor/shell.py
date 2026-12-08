@@ -38,6 +38,9 @@ COMMANDS = (
     ShellCommand(
         "audit", ("scan",), "Compare capture dates with filenames; write reports and a fix plan"
     ),
+    ShellCommand(
+        "review", ("review",), "Scroll the last audit's mismatches and fixes, like git log"
+    ),
     ShellCommand("fix", ("apply",), "Apply the fix plan of the last audit"),
     ShellCommand("rollback", ("rollback",), "Undo the changes recorded by earlier fixes"),
     ShellCommand("auth", ("auth",), "Sign in again in a browser window"),

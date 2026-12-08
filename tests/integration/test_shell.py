@@ -213,3 +213,11 @@ def test_headless_shell_walks_through_remote_sign_in(mock, config_home) -> None:
     assert result.exit_code == 0, result.output
     assert remote == [(Path("/opt/chrome"), 3333)] * 2
     assert "Signed in as me@example.com" in result.output
+
+
+def test_review_in_the_shell(mock, config_home) -> None:
+    store_session(config_home / "auth")
+    result = run(make_runtime(mock), ["help", "audit", "review --show fixes", "quit"])
+    assert result.exit_code == 0, result.output
+    assert "  review" in result.output
+    assert "mismatches from the last audit" in result.output

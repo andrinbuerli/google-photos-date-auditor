@@ -106,6 +106,8 @@ You are not signed in yet; signing in to Google Photos first.
 Signed in as you@gmail.com.
 gpda> count                      # count images (read-only)
 gpda> audit                      # compare dates, write reports and a fix plan (read-only)
+gpda> review                     # scroll the mismatches and proposed fixes, like git log
+gpda> review --sample 20         # 20 random ones, to spot-check before fixing
 gpda> fix --hot --max-changes 1  # fix one photo; asks you to type 'yes' first
 gpda> rollback --hot             # undo the fixes
 gpda> help audit                 # all options of a command
@@ -122,6 +124,7 @@ The same commands run directly, for scripts and `nohup`:
 google-photos-date-auditor count                        # count images (read-only)
 google-photos-date-auditor scan --num-workers 16        # audit (dry run)
 google-photos-date-auditor scan --hot --max-changes 1   # fix one photo, then check it in the web UI
+google-photos-date-auditor review --show eligible       # browse the fixes 'apply' would make
 google-photos-date-auditor apply --hot                  # apply photo_audit/change_plan.json
 google-photos-date-auditor rollback                     # preview undoing photo_audit's writes
 google-photos-date-auditor rollback --hot               # undo them
@@ -147,6 +150,13 @@ Main `scan` options (run `--help` on any command for the full list):
 Defaults come from [`configs/config.yaml`](src/google_photos_date_auditor/configs/config.yaml).
 You can override any setting with `--set key=value`, for example
 `--set requests_per_second=1`.
+
+`review` reads the last audit's reports and never contacts Google. Each photo is one entry
+(capture time in Google Photos, time in the filename, the difference, the proposed fix and
+whether `fix` would apply it, and a link to the photo), newest first, in your pager (`$PAGER`,
+or `less`: space to scroll, `q` to quit). `--show fixes|eligible|blocked` and `--category NAME`
+filter, `--sort difference` puts the largest discrepancies first, and `--sample N [--seed S]`
+picks N at random.
 
 Exit codes:
 

@@ -82,6 +82,13 @@ from google_photos_date_auditor.reporting import (
     write_plan_files,
     write_results_csv,
 )
+from google_photos_date_auditor.review import (
+    ReviewError,
+    format_review,
+    load_review,
+    page_text,
+    select,
+)
 from google_photos_date_auditor.rollback import default_rollback_journal, rollback_mutations
 from google_photos_date_auditor.scanner import ScanError, Scanner, ScanOptions
 from google_photos_date_auditor.shell import enable_line_editing, help_text, run_shell
@@ -495,7 +502,7 @@ def _guard(fn: Callable[[], int]) -> None:
         raise typer.Exit(EXIT_INTERRUPTED) from None
     except AuthenticationError as exc:
         raise _fail(str(exc), EXIT_AUTH) from exc
-    except (ConfigError, ScanError, PlanError, JournalError, StorageError) as exc:
+    except (ConfigError, ScanError, PlanError, JournalError, StorageError, ReviewError) as exc:
         raise _fail(str(exc), EXIT_USAGE) from exc
     except ProviderError as exc:
         raise _fail(f"Google Photos request failed: {exc}", EXIT_FAILURES) from exc
@@ -982,6 +989,59 @@ def _mutation(entry: Any) -> Mutation:
         expected=entry.original,
         target=entry.proposed,
     )
+
+
+@app.command()
+def review(
+    show: Annotated[
+        str,
+        typer.Option(
+            "--show",
+            help="all; fixes (a fix is proposed); eligible ('fix' would apply it); blocked "
+            "(nothing would be applied).",
+        ),
+    ] = "all",
+    category: Annotated[
+        list[str] | None,
+        typer.Option("--category", help="Only this category, e.g. DATE_MISMATCH. Repeatable."),
+    ] = None,
+    sort: Annotated[
+        str,
+        typer.Option("--sort", help="time (Google capture time, newest first) or difference."),
+    ] = "time",
+    sample: Annotated[
+        int | None,
+        typer.Option("--sample", min=1, help="Show N mismatches chosen at random."),
+    ] = None,
+    seed: Annotated[
+        int | None, typer.Option("--seed", help="Seed for --sample, to get the same sample.")
+    ] = None,
+    no_pager: Annotated[
+        bool, typer.Option("--no-pager", help="Print everything instead of using a pager.")
+    ] = False,
+    output_dir: OutputOpt = None,
+    set_: SetOpt = None,
+) -> None:
+    """Browse the last audit's mismatches and proposed fixes, like git log.
+
+    Reads the reports in the output directory and never contacts Google Photos. On a terminal
+    it scrolls in your pager ($PAGER, or less: space/arrows to scroll, q to quit).
+    """
+
+    def body() -> int:
+        config = _config(set_, output_dir=output_dir)
+        items = load_review(config.output_dir)
+        chosen = select(
+            items, show=show, categories=category or (), sort=sort, sample=sample, seed=seed
+        )
+        terminal = sys.stdout.isatty() and not no_pager
+        color = terminal and not os.environ.get("NO_COLOR")
+        page_text(
+            format_review(chosen, total=len(items), color=color, sort=sort), terminal=terminal
+        )
+        return 0
+
+    _guard(body)
 
 
 @app.command()

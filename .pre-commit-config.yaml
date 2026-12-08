@@ -1,4 +1,6 @@
 # Install once with: uvx pre-commit install
+# The bundled noVNC client is kept byte-identical to its upstream release.
+exclude: ^src/google_photos_date_auditor/remote_viewer/novnc/
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0

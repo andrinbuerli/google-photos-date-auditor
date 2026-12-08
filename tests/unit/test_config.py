@@ -55,3 +55,11 @@ def test_invalid_values(overrides) -> None:
 def test_unknown_cli_override() -> None:
     with pytest.raises(ConfigError):
         load_config().with_overrides(bogus=1)
+
+
+def test_remote_port_default_and_range() -> None:
+    assert load_config().remote_port == 3333
+    assert load_config(["remote_port=8080"]).remote_port == 8080
+    for bad in ("0", "65536"):
+        with pytest.raises(ConfigError, match="remote_port"):
+            load_config([f"remote_port={bad}"])

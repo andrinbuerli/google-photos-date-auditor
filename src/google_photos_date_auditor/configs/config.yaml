@@ -40,3 +40,6 @@ auth_dir: null
 provider: google
 # JSON library for the mock provider (see examples/mock_library.json).
 mock_library: null
+# Port on 127.0.0.1 for signing in on a machine without a desktop (auth --remote): you reach
+# it through an SSH tunnel and see the sign-in browser in your own browser.
+remote_port: 3333

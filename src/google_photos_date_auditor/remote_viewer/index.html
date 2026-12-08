@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Google Photos sign-in · google-photos-date-auditor</title>
+  <link rel="stylesheet" href="viewer.css">
+  <script type="module" src="viewer.js"></script>
+</head>
+<body>
+  <header>
+    <p id="status" role="status">Connecting to the sign-in browser…</p>
+    <form id="typer" autocomplete="off">
+      <label for="text">Type into the browser:</label>
+      <input id="text" type="password" placeholder="paste a password here" autocomplete="off">
+      <button type="submit">Type</button>
+    </form>
+    <button id="done" disabled>Done</button>
+  </header>
+  <main id="screen"></main>
+</body>
+</html>

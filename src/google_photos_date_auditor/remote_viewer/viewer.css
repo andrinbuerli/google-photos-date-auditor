@@ -1,0 +1,14 @@
+html, body { margin: 0; height: 100%; font: 14px system-ui, sans-serif; background: #1f1f1f; }
+body { display: flex; flex-direction: column; }
+header {
+  display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+  padding: 8px 12px; background: #f1f3f4; color: #202124;
+}
+#status { flex: 1 1 320px; margin: 0; }
+#status.error { color: #b3261e; font-weight: 600; }
+#typer { display: flex; gap: 6px; align-items: center; }
+#typer input { width: 14em; }
+button { padding: 6px 14px; font: inherit; cursor: pointer; }
+#done { background: #1a73e8; color: #fff; border: 0; border-radius: 4px; font-weight: 600; }
+#done:disabled { background: #9aa0a6; cursor: default; }
+#screen { flex: 1; min-height: 0; }

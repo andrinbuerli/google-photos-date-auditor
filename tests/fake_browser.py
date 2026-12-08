@@ -28,6 +28,7 @@ if "--headless" not in args:
             open(os.path.join(profile, "signed-in"), "w").close()
             sys.exit(0)
         signal.signal(signal.SIGTERM, finish)
+        open(os.path.join(profile, "window-ready"), "w").close()
         while True:
             time.sleep(0.05)
     open(os.path.join(profile, "signed-in"), "w").close()

@@ -49,6 +49,7 @@ class AppConfig:
     auth_dir: Path
     provider: str
     mock_library: Path | None
+    remote_port: int
 
     def zone(self) -> ZoneInfo:
         """The configured timezone.
@@ -107,6 +108,8 @@ class AppConfig:
                 raise ConfigError(f"{name} must be >= 0")
         if self.request_timeout_seconds <= 0:
             raise ConfigError("request_timeout_seconds must be > 0")
+        if not 1 <= self.remote_port <= 65535:
+            raise ConfigError("remote_port must be between 1 and 65535")
         if self.provider not in ("google", "mock"):
             raise ConfigError("provider must be 'google' or 'mock'")
         if self.provider == "mock" and self.mock_library is None:
@@ -158,6 +161,7 @@ def load_config(overrides: Sequence[str] = ()) -> AppConfig:
             mock_library=(
                 Path(str(data["mock_library"])).expanduser() if data.get("mock_library") else None
             ),
+            remote_port=int(data["remote_port"]),
         )
     except (KeyError, TypeError, ValueError) as exc:
         if isinstance(exc, ConfigError):

@@ -66,6 +66,13 @@ if "--remote-debugging-pipe" in args:
                 sys.exit(0)
 
 assert "--remote-debugging-port=0" in args
+handoffs = int(os.environ.get("FAKE_HANDOFF", "0"))  # like Chrome passing on to a running instance
+counter = os.path.join(os.path.dirname(os.environ["FAKE_LOG"]), "handoffs")
+done = os.path.getsize(counter) if os.path.exists(counter) else 0
+if done < handoffs:
+    with open(counter, "a") as f:
+        f.write("x")
+    sys.exit(21)
 server = socket.create_server(("127.0.0.1", 0))
 with open(os.path.join(profile, "DevToolsActivePort"), "w") as f:
     f.write(f"{{server.getsockname()[1]}}\\n/devtools/browser/fake-id")
@@ -281,3 +288,61 @@ def test_require_display_accepts_desktops(platform: str, env: dict[str, str]) ->
 def test_require_display_fails_on_headless_machines(platform: str, env: dict[str, str]) -> None:
     with pytest.raises(BrowserLoginError, match="no desktop"):
         require_display(env, platform)
+
+
+@pytest.fixture
+def fast_polls(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("google_photos_date_auditor.providers.browser_login.POLL_SECONDS", 0.01)
+
+
+def test_port_export_retries_when_the_browser_hands_off(
+    fake: Path, tmp_path: Path, monkeypatch, fast_polls
+) -> None:
+    monkeypatch.setenv("FAKE_HANDOFF", "2")
+    text = sign_in_with_browser(fake, tmp_path / "profile", transport="port")
+    assert SECRET in text
+
+
+def test_port_export_gives_up_with_the_exit_code(
+    fake: Path, tmp_path: Path, monkeypatch, fast_polls
+) -> None:
+    monkeypatch.setenv("FAKE_HANDOFF", "99")
+    with pytest.raises(BrowserLoginError, match=r"exited \(code 21\).*close every window"):
+        sign_in_with_browser(fake, tmp_path / "profile", transport="port")
+
+
+def test_waits_until_the_sign_in_browser_releases_the_profile(
+    fake: Path, tmp_path: Path, monkeypatch, fast_polls
+) -> None:
+    answers = iter([True, True, True])
+    checks, waits = [], []
+
+    def locked(profile: Path) -> bool:
+        checks.append(profile)
+        return next(answers, False)
+
+    monkeypatch.setattr(
+        "google_photos_date_auditor.providers.browser_login._profile_in_use", locked
+    )
+    profile = tmp_path / "profile"
+    text = sign_in_with_browser(fake, profile, transport="port", on_wait=lambda: waits.append(1))
+    assert SECRET in text
+    assert len(checks) == 4 and waits == [1]  # told once, then waited quietly
+
+
+def test_profile_in_use_means_chrome_holds_its_lockfile(tmp_path: Path, monkeypatch) -> None:
+    from google_photos_date_auditor.providers.browser_login import _profile_in_use
+
+    lock = tmp_path / "lockfile"
+    assert not _profile_in_use(tmp_path, platform="win32")
+    lock.write_text("")
+    assert not _profile_in_use(tmp_path, platform="win32")  # a lockfile left after exit
+    assert not lock.exists()
+    lock.write_text("")
+
+    def held(self, missing_ok=False):
+        raise PermissionError(32, "in use")
+
+    monkeypatch.setattr(Path, "unlink", held)
+    assert _profile_in_use(tmp_path, platform="win32")
+    assert not _profile_in_use(tmp_path, platform="linux")  # POSIX needs no wait

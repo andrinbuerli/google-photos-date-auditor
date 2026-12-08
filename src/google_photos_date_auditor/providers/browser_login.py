@@ -68,6 +68,12 @@ WINDOWS_APP_PATHS = (
 WINDOWS_NAMES = ("chrome", "msedge", "brave")
 
 
+#: Seconds between checks while waiting for the browser (profile lock, DevToolsActivePort).
+POLL_SECONDS = 0.5
+#: Headless starts tried when the browser exits at once (e.g. it handed off to a running one).
+PORT_ATTEMPTS = 3
+
+
 class BrowserLoginError(RuntimeError):
     """No usable browser, or no signed-in Google session could be read from it."""
 
@@ -189,6 +195,7 @@ def sign_in_with_browser(
     on_open: Callable[[], None] = lambda: None,
     timeout: float = 60.0,
     transport: str | None = None,
+    on_wait: Callable[[], None] = lambda: None,
 ) -> str:
     """Let the person sign in in a browser window, then return the session as cookies.txt.
 
@@ -202,6 +209,9 @@ def sign_in_with_browser(
         timeout: Seconds to wait for the headless browser to hand over the cookies.
         transport: ``"pipe"`` or ``"port"`` (see the module docstring); default
             :func:`default_transport`.
+        on_wait: Called once if the browser still holds the profile after the started
+            process ended (on Windows Chrome may hand the window to another process); the
+            function then waits, without a time limit, until the profile is released.
 
     Returns:
         Netscape cookies.txt content with the ``google.com`` cookies only.
@@ -223,6 +233,7 @@ def sign_in_with_browser(
             window.wait()
         finally:
             _stop(window)
+        _wait_for_release(profile, on_wait)
         read = _read_cookies_over_pipe if transport == "pipe" else _read_cookies_over_port
         cookies = read(browser, profile, timeout)
     finally:
@@ -335,22 +346,62 @@ def _call(out_fd: int, in_fd: int, call_id: int, method: str, deadline: float) -
 _WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
+def _profile_in_use(profile: Path, platform: str | None = None) -> bool:
+    """Whether a browser still runs with ``profile`` (checked on Windows only).
+
+    Chrome on Windows keeps ``<profile>/lockfile`` open while it runs, so it cannot be deleted
+    then; a file left behind after exit is deleted here. On Linux and macOS the started process
+    is the browser itself, so its exit already means the profile is free.
+    """
+    if (sys.platform if platform is None else platform) != "win32":
+        return False
+    try:
+        (profile / "lockfile").unlink(missing_ok=True)
+    except PermissionError:
+        return True
+    return False
+
+
+def _wait_for_release(profile: Path, on_wait: Callable[[], None]) -> None:
+    told = False
+    while _profile_in_use(profile):
+        if not told:
+            on_wait()
+            told = True
+        time.sleep(POLL_SECONDS)
+
+
 def _read_cookies_over_port(browser: Path, profile: Path, timeout: float) -> list[dict[str, Any]]:
     announce = profile / "DevToolsActivePort"
-    announce.unlink(missing_ok=True)
     args = [*_profile_flags(profile), "--headless", "--remote-debugging-port=0", "about:blank"]
-    process = _start(browser, args)
     deadline = time.monotonic() + timeout
-    try:
-        port, path = _wait_for_port(announce, process, deadline)
-        with _WebSocket(port, path, deadline) as ws:
-            return _export(ws.call, deadline)
-    finally:
-        _stop(process)
+    for attempt in range(1, PORT_ATTEMPTS + 1):
+        announce.unlink(missing_ok=True)
+        process = _start(browser, args)
+        try:
+            found = _wait_for_port(announce, process, deadline)
+            if found is None:  # exited at once; the profile may not have been free yet
+                if attempt == PORT_ATTEMPTS:
+                    raise BrowserLoginError(
+                        f"the browser exited (code {process.returncode}) before answering "
+                        "Storage.getCookies; close every window of the sign-in browser and run "
+                        "auth again"
+                    )
+                time.sleep(POLL_SECONDS)
+                continue
+            with _WebSocket(*found, deadline) as ws:
+                return _export(ws.call, deadline)
+        finally:
+            _stop(process)
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
-def _wait_for_port(announce: Path, process: Any, deadline: float) -> tuple[int, str]:
-    """Read the port and endpoint path the browser writes to ``DevToolsActivePort``."""
+def _wait_for_port(announce: Path, process: Any, deadline: float) -> tuple[int, str] | None:
+    """Port and endpoint path from ``DevToolsActivePort``, or None if the browser exited.
+
+    Raises:
+        BrowserLoginError: If neither happens before ``deadline``.
+    """
     while True:
         try:
             lines = announce.read_text(encoding="utf-8").splitlines()
@@ -359,7 +410,7 @@ def _wait_for_port(announce: Path, process: Any, deadline: float) -> tuple[int, 
         if len(lines) >= 2 and lines[0].strip().isdigit() and lines[1].startswith("/"):
             return int(lines[0]), lines[1].strip()
         if process.poll() is not None:
-            raise BrowserLoginError("the browser exited before answering Storage.getCookies")
+            return None
         if time.monotonic() >= deadline:
             raise BrowserLoginError("the browser did not answer Storage.getCookies in time")
         time.sleep(0.05)

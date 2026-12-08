@@ -135,6 +135,9 @@ def _browser_login(browser_path: Path | None, auth_dir: Path) -> str:
         browser,
         profile_dir_for(browser, auth_dir),
         on_open=lambda: typer.echo(BROWSER_INSTRUCTIONS, err=True),
+        on_wait=lambda: typer.echo(
+            "Waiting for the sign-in browser to close (close all of its windows)...", err=True
+        ),
     )
 
 

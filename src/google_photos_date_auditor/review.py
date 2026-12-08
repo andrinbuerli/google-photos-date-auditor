@@ -10,6 +10,7 @@ import csv
 import json
 import os
 import random
+import re
 import shlex
 import shutil
 import statistics
@@ -111,6 +112,19 @@ def load_review(directory: Path) -> list[ReviewItem]:
     return items
 
 
+_PREFIX = re.compile(r"[A-Za-z]+[_-]?")
+NO_PREFIX = "(no prefix)"
+
+
+def filename_prefix(filename: str) -> str:
+    """Leading letters of a filename plus a following ``_`` or ``-``, e.g. ``PXL_``, ``IMG-``.
+
+    Names that do not start with a letter get :data:`NO_PREFIX`.
+    """
+    match = _PREFIX.match(filename)
+    return match.group(0) if match else NO_PREFIX
+
+
 def _plan_entries(path: Path) -> dict[str, tuple[bool, str | None]]:
     if not path.is_file():
         return {}
@@ -139,6 +153,7 @@ def select(
     sort: str = "time",
     sample: int | None = None,
     seed: int | None = None,
+    prefixes: Iterable[str] = (),
 ) -> list[ReviewItem]:
     """Filter, optionally sample, and order mismatches.
 
@@ -147,6 +162,8 @@ def select(
         show: ``all``; ``fixes`` (a fix is proposed); ``eligible`` (``fix`` would apply it);
             ``blocked`` (no fix would be applied).
         categories: Keep only these categories (case-insensitive); empty keeps all.
+        prefixes: Keep only these filename prefixes (see :func:`filename_prefix`;
+            case-insensitive); empty keeps all.
         sort: ``time`` (Google capture time, newest first) or ``difference`` (largest first).
         sample: Keep this many, chosen at random (all if there are fewer).
         seed: Seed for ``sample``, to get the same sample again.
@@ -159,6 +176,7 @@ def select(
     if sort not in SORT_CHOICES:
         raise ReviewError(f"--sort must be one of {', '.join(SORT_CHOICES)}")
     wanted = {name.upper() for name in categories}
+    wanted_prefixes = {prefix.casefold() for prefix in prefixes}
     known = {category.value for category in Category}
     for name in sorted(wanted - known):
         raise ReviewError(f"unknown category {name!r}; use one of {', '.join(sorted(known))}")
@@ -166,6 +184,7 @@ def select(
         item
         for item in items
         if (not wanted or item.category in wanted)
+        and (not wanted_prefixes or filename_prefix(item.filename).casefold() in wanted_prefixes)
         and (
             show == "all"
             or (show == "fixes" and item.proposed_time)
@@ -354,7 +373,12 @@ Cell = str | tuple[str, str]
 
 
 def _column_chart(
-    rows: list[tuple[tuple[str, str], int]], *, width: int, color: bool, unicode: bool
+    rows: list[tuple[tuple[str, str], int]],
+    *,
+    width: int,
+    color: bool,
+    unicode: bool,
+    height: int = CHART_HEIGHT,
 ) -> list[str]:
     """Vertical bars over a horizontal axis: Google earlier on the left, later on the right."""
     labels = [_SHORT[label] for (_, label), _ in rows]
@@ -373,17 +397,17 @@ def _column_chart(
     def x_of(index: int) -> int:
         return index * col_width + (divider if index >= split else 0)
 
-    grid: list[list[Cell]] = [[" "] * plot_width for _ in range(CHART_HEIGHT + 1)]
+    grid: list[list[Cell]] = [[" "] * plot_width for _ in range(height + 1)]
     peak = max(counts)
     for index, count in enumerate(counts):
         if not count:
             continue
         colour = typer.colors.CYAN if sides[index] == "earlier" else typer.colors.MAGENTA
         if unicode:
-            eighths = max(1, round(count / peak * CHART_HEIGHT * 8))
+            eighths = max(1, round(count / peak * height * 8))
             full, part = divmod(eighths, 8)
         else:
-            full, part = max(1, round(count / peak * CHART_HEIGHT)), 0
+            full, part = max(1, round(count / peak * height)), 0
         x = x_of(index)
         for level in range(full):
             for dx in range(bar_width):
@@ -407,7 +431,7 @@ def _column_chart(
                 out.append(cell)
         return "".join(out).rstrip()
 
-    plot = [render(grid[level]) for level in range(CHART_HEIGHT, -1, -1)]
+    plot = [render(grid[level]) for level in range(height, -1, -1)]
     axis = ["─"] * plot_width
     if divider:
         axis[divider_x] = "┼"
@@ -435,10 +459,53 @@ def _column_chart(
     return lines
 
 
+def _by_prefix(items: Iterable[ReviewItem]) -> list[tuple[str, list[ReviewItem]]]:
+    """Items grouped by filename prefix, most items first (ties by name)."""
+    groups: dict[str, list[ReviewItem]] = {}
+    for item in items:
+        groups.setdefault(filename_prefix(item.filename), []).append(item)
+    return sorted(groups.items(), key=lambda group: (-len(group[1]), group[0]))
+
+
+def _prefix_table(groups: list[tuple[str, list[ReviewItem]]]) -> list[str]:
+    header = ("Prefix", "Mismatches", "Earlier", "Later", "Not comparable", "Median", "Whole h")
+    table: list[tuple[str, ...]] = [header]
+    for name, members in groups:
+        values = [m.difference_seconds for m in members if m.difference_seconds is not None]
+        magnitudes = [abs(v) for v in values]
+        table.append(
+            (
+                name,
+                str(len(members)),
+                str(sum(1 for v in values if v < 0)),
+                str(sum(1 for v in values if v >= 0)),
+                str(len(members) - len(values)),
+                span(statistics.median(magnitudes)) if magnitudes else "-",
+                str(sum(1 for d in magnitudes if 3600 <= d < 86400 and d % 3600 < 1)),
+            )
+        )
+    widths = [max(len(row[i]) for row in table) for i in range(len(header))]
+    lines = ["By filename prefix (see 'review --prefix NAME'):"]
+    for row in table:
+        cells = [
+            cell.ljust(widths[i]) if i in (0, 5) else cell.rjust(widths[i])
+            for i, cell in enumerate(row)
+        ]
+        lines.append("  ".join(cells).rstrip())
+    return lines
+
+
 def format_stats(
-    items: Sequence[ReviewItem], *, total: int, width: int, color: bool, unicode: bool
+    items: Sequence[ReviewItem],
+    *,
+    total: int,
+    width: int,
+    color: bool,
+    unicode: bool,
+    by_prefix: bool = False,
+    top_prefixes: int = 6,
 ) -> str:
-    """A text histogram of Google time minus filename time, with a short summary.
+    """A text histogram of Google time minus filename time, a summary and a table by prefix.
 
     Args:
         items: Mismatches to plot.
@@ -446,6 +513,9 @@ def format_stats(
         width: Line width to fit, in characters.
         color: Whether to colour the bars.
         unicode: Whether block and box characters may be used; else plain ASCII.
+        by_prefix: Also draw a smaller chart for each filename prefix.
+        top_prefixes: Prefixes charted separately with ``by_prefix``, most mismatches first;
+            the rest share one chart named ``other``.
     """
     differences = [i.difference_seconds for i in items if i.difference_seconds is not None]
     header = (
@@ -471,5 +541,23 @@ def format_stats(
     not_comparable = len(items) - len(differences)
     if not_comparable:
         lines.append(f"Not comparable: {not_comparable} (e.g. a time-zone gap; see 'review')")
+    groups = _by_prefix(items)
+    if groups:
+        lines += ["", *_prefix_table(groups)]
+    if by_prefix and groups:
+        charted = groups[:top_prefixes]
+        rest = [item for _, members in groups[top_prefixes:] for item in members]
+        if rest:
+            charted.append(("other", rest))
+        for name, members in charted:
+            lines += [
+                "",
+                f"── {name} ({len(members)} mismatch{'' if len(members) == 1 else 'es'}) ──",
+            ]
+            rows = bucket_counts(members)
+            if rows:
+                lines += _column_chart(rows, width=width, color=color, unicode=unicode, height=6)
+            else:
+                lines.append("No comparable differences.")
     text = "\n".join(lines) + "\n"
     return text if unicode else text.translate(_ASCII)

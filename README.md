@@ -162,7 +162,10 @@ picks N at random.
 `stats` plots a histogram of the same data in the terminal: how many photos Google dates
 earlier or later than their filename, in buckets from under a minute to over a year, with the
 median and the number of whole-hour differences (usually a time zone or a camera clock set
-wrong). It takes the same `--show` and `--category` filters.
+wrong). Below the chart a table splits the mismatches by filename prefix (`IMG_`, `PXL_`,
+`Screenshot_`, ...), since each camera or app tends to be off in its own way; `--by-prefix`
+draws a chart per prefix too. Both `review` and `stats` take `--prefix NAME` (repeatable, case
+ignored) to look at one prefix, along with the same `--show` and `--category` filters.
 
 Exit codes:
 

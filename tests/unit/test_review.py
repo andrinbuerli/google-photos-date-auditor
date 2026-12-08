@@ -294,3 +294,73 @@ def test_stats_chart_fits_narrow_terminals_and_ascii() -> None:
 def test_stats_without_comparable_differences() -> None:
     text = format_stats([item(None)], total=1, width=60, color=False, unicode=True)
     assert "nothing to plot" in text
+
+
+# --- prefixes -------------------------------------------------------------------------------------
+
+from google_photos_date_auditor.review import filename_prefix  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    ("name", "prefix"),
+    [
+        ("IMG_20261128_142341.jpg", "IMG_"),
+        ("IMG-20261129-WA0015.jpg", "IMG-"),
+        ("PXL_20261128_142341214.jpg", "PXL_"),
+        ("Screenshot_20261128-142341.png", "Screenshot_"),
+        ("DSC00042.JPG", "DSC"),
+        ("20261128_142341.jpg", "(no prefix)"),
+        ("2026-11-28 14.23.41.jpg", "(no prefix)"),
+        ("(no filename)", "(no prefix)"),
+    ],
+)
+def test_filename_prefix(name: str, prefix: str) -> None:
+    assert filename_prefix(name) == prefix
+
+
+def named(name: str, difference: float | None) -> ReviewItem:
+    from dataclasses import replace
+
+    return replace(item(difference), filename=name, media_key=f"{name}{difference}")
+
+
+def test_prefix_filter_ignores_case(tmp_path: Path) -> None:
+    items = load_review(write_audit(tmp_path))
+    assert keys(select(items, prefixes={"pxl_"})) == ["k-new"]
+    assert keys(select(items, prefixes={"IMG_", "img-"})) == ["k-wa", "k-old"]
+
+
+def test_stats_table_splits_by_prefix() -> None:
+    hour = 3600
+    items = (
+        [named("IMG_1.jpg", -hour)] * 3
+        + [named("PXL_1.jpg", 2 * hour)] * 5
+        + [named("IMG-1-WA1.jpg", None)]
+    )
+    text = format_stats(items, total=9, width=80, color=False, unicode=True)
+    table = text[text.index("By filename prefix") :]
+    rows = {line.split()[0]: line.split() for line in table.splitlines()[2:] if line.strip()}
+    assert list(rows)[:3] == ["PXL_", "IMG_", "IMG-"]  # most mismatches first
+    assert rows["PXL_"][1:4] == ["5", "0", "5"]  # mismatches, earlier, later
+    assert rows["IMG_"][1:4] == ["3", "3", "0"]
+    assert rows["IMG-"][1:5] == ["1", "0", "0", "1"]  # not comparable
+    assert "── PXL_" not in text  # per-prefix charts only on request
+
+
+def test_stats_by_prefix_draws_a_chart_per_prefix_and_groups_the_rest() -> None:
+    names = [chr(ord("A") + i) * 2 + "_" for i in range(8)]  # AA_, BB_, ...
+    items = [named(f"{names[i]}x.jpg", -60.0 * (i + 1)) for i in range(8) for _ in range(8 - i)]
+    text = format_stats(
+        items, total=len(items), width=80, color=False, unicode=True, by_prefix=True
+    )
+    charts = re.findall(r"^── (\S+(?: \S+)?) \((\d+) mismatch(?:es)?\)", text, re.M)
+    assert [name for name, _ in charts] == [*names[:6], "other"]
+    assert dict(charts)["other"] == "3"  # GG_ (2) and HH_ (1)
+    assert sum(int(count) for _, count in charts) == len(items)
+
+
+def test_stats_by_prefix_heading_counts_one_mismatch_in_the_singular() -> None:
+    text = format_stats(
+        [named("PXL_1.jpg", 60.0)], total=1, width=80, color=False, unicode=True, by_prefix=True
+    )
+    assert "── PXL_ (1 mismatch) ──" in text

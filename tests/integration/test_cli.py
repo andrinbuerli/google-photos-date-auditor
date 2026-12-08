@@ -636,3 +636,19 @@ def test_stats_plots_the_last_audit_offline(runtime, mock, tmp_path: Path) -> No
     assert eligible.exit_code == 0, eligible.output
     assert invoke(offline, "stats", "--output-dir", str(tmp_path / "none")).exit_code == 2
     assert mock.write_calls == []
+
+
+def test_stats_and_review_by_prefix(runtime, tmp_path: Path) -> None:
+    scan(runtime, tmp_path)
+    out = str(tmp_path)
+    stats = invoke(runtime, "stats", "--output-dir", out)
+    assert "By filename prefix" in stats.output and "── IMG_" not in stats.output
+    split = invoke(runtime, "stats", "--output-dir", out, "--by-prefix")
+    assert split.exit_code == 0, split.output
+    assert "── IMG_ (" in split.output
+    only = invoke(runtime, "review", "--output-dir", out, "--prefix", "pxl_", "--no-pager")
+    assert only.exit_code == 0, only.output
+    photos = [line for line in only.output.splitlines() if line.startswith("photo ")]
+    assert photos and all(line.startswith("photo PXL_") for line in photos)
+    pxl = invoke(runtime, "stats", "--output-dir", out, "--prefix", "PXL_")
+    assert "By filename prefix" in pxl.output and "IMG_" not in pxl.output

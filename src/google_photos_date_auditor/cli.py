@@ -1007,6 +1007,16 @@ def review(
         list[str] | None,
         typer.Option("--category", help="Only this category, e.g. DATE_MISMATCH. Repeatable."),
     ] = None,
+    prefix: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--prefix", help="Only filenames with this prefix, e.g. PXL_ or IMG-. Repeatable."
+        ),
+    ] = None,
+    by_prefix: Annotated[
+        bool,
+        typer.Option("--by-prefix", help="Also draw a chart for each filename prefix."),
+    ] = False,
     sort: Annotated[
         str,
         typer.Option("--sort", help="time (Google capture time, newest first) or difference."),
@@ -1034,7 +1044,13 @@ def review(
         config = _config(set_, output_dir=output_dir)
         items = load_review(config.output_dir)
         chosen = select(
-            items, show=show, categories=category or (), sort=sort, sample=sample, seed=seed
+            items,
+            show=show,
+            categories=category or (),
+            prefixes=prefix or (),
+            sort=sort,
+            sample=sample,
+            seed=seed,
         )
         terminal = sys.stdout.isatty() and not no_pager
         color = terminal and not os.environ.get("NO_COLOR")
@@ -1056,20 +1072,31 @@ def stats(
         list[str] | None,
         typer.Option("--category", help="Only this category, e.g. DATE_MISMATCH. Repeatable."),
     ] = None,
+    prefix: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--prefix", help="Only filenames with this prefix, e.g. PXL_ or IMG-. Repeatable."
+        ),
+    ] = None,
+    by_prefix: Annotated[
+        bool,
+        typer.Option("--by-prefix", help="Also draw a chart for each filename prefix."),
+    ] = False,
     output_dir: OutputOpt = None,
     set_: SetOpt = None,
 ) -> None:
     """Plot a histogram of how far off the last audit's capture dates are.
 
     Buckets of Google time minus filename time, from "Google earlier by over a year" to "Google
-    later by over a year", with the median and the number of whole-hour differences. Reads the
+    later by over a year", with the median, the number of whole-hour differences and a table
+    by filename prefix (IMG_, PXL_, ...); --by-prefix also charts each prefix. Reads the
     reports in the output directory and never contacts Google Photos.
     """
 
     def body() -> int:
         config = _config(set_, output_dir=output_dir)
         items = load_review(config.output_dir)
-        chosen = select(items, show=show, categories=category or ())
+        chosen = select(items, show=show, categories=category or (), prefixes=prefix or ())
         terminal = sys.stdout.isatty()
         encoding = getattr(sys.stdout, "encoding", None) or "ascii"
         try:
@@ -1079,7 +1106,14 @@ def stats(
             unicode = False
         width = min(shutil.get_terminal_size((80, 24)).columns, 100)
         color = terminal and not os.environ.get("NO_COLOR")
-        text = format_stats(chosen, total=len(items), width=width, color=color, unicode=unicode)
+        text = format_stats(
+            chosen,
+            total=len(items),
+            width=width,
+            color=color,
+            unicode=unicode,
+            by_prefix=by_prefix,
+        )
         typer.echo(text, nl=False)
         return 0
 

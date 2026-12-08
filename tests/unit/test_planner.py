@@ -54,24 +54,25 @@ def test_low_confidence_needs_include_uncertain() -> None:
     assert decide_eligibility(low, EligibilityPolicy(include_uncertain=True)) == (True, None)
 
 
-def test_whatsapp_needs_include_whatsapp() -> None:
+def test_whatsapp_with_later_google_date_is_eligible_by_default() -> None:
+    # The comparator keeps MEDIUM confidence when Google's date is after the WhatsApp date:
+    # a photo cannot be received before it was taken, so Google's date is certainly wrong.
     wa = result(whatsapp=True, confidence=Confidence.MEDIUM)
+    assert decide_eligibility(wa, EligibilityPolicy()) == (True, None)
+
+
+def test_whatsapp_with_earlier_google_date_needs_include_uncertain() -> None:
+    # The comparator lowers confidence when Google's date is before the WhatsApp date.
+    wa = result(whatsapp=True, confidence=Confidence.LOW, category=Category.LOW_CONFIDENCE)
     eligible, reason = decide_eligibility(wa, EligibilityPolicy())
     assert not eligible
-    assert reason is not None and "--include-whatsapp" in reason
-    assert decide_eligibility(wa, EligibilityPolicy(include_whatsapp=True)) == (True, None)
-
-
-def test_low_confidence_whatsapp_needs_both_flags() -> None:
-    wa = result(whatsapp=True, confidence=Confidence.LOW, category=Category.LOW_CONFIDENCE)
-    assert not decide_eligibility(wa, EligibilityPolicy(include_whatsapp=True))[0]
-    assert decide_eligibility(wa, EligibilityPolicy(include_whatsapp=True, include_uncertain=True))[
-        0
-    ]
+    assert reason is not None and "--include-uncertain" in reason
+    assert "WhatsApp" in reason and "earlier" in reason
+    assert decide_eligibility(wa, EligibilityPolicy(include_uncertain=True)) == (True, None)
 
 
 def test_not_owned_never_eligible() -> None:
-    policy = EligibilityPolicy(include_uncertain=True, include_whatsapp=True)
+    policy = EligibilityPolicy(include_uncertain=True)
     eligible, reason = decide_eligibility(result(owned=False), policy)
     assert not eligible and reason is not None and "owned" in reason
 
@@ -98,7 +99,7 @@ def test_build_plan_only_contains_proposals_sorted() -> None:
 
 
 def test_plan_round_trip_and_determinism() -> None:
-    results = [result("b", whatsapp=True), result("a")]
+    results = [result("b", owned=False), result("a")]
     plan = build_plan(results, EligibilityPolicy(), account="me@example.com", settings={"tz": "X"})
     text = plan.to_json()
     again = build_plan(list(reversed(results)), EligibilityPolicy(), "me@example.com", {"tz": "X"})

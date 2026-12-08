@@ -5,10 +5,19 @@ fix them.
 
 > **Dry run by default.** Nothing in your library changes unless you pass `--hot`.
 
-Capture dates go wrong when EXIF data is lost, a camera clock is off, or an app strips metadata.
-Most phones and cameras also write the time into the filename (`PXL_20261128_142341214.jpg`),
-and that survives. This tool compares the two across your whole library, shows you what
-disagrees, and can correct the date in Google Photos, with a journal to undo every change.
+Capture dates go wrong more often than you'd think:
+
+- **WhatsApp strips the metadata** from every photo it sends. When those photos are backed up,
+  or a chat backup is restored on a new phone, Google Photos often dates them by when the file
+  was saved, so years of chat photos pile up on the day you restored the backup.
+  `audit` then `fix` puts them back on the day in their filename.
+- **Camera clocks drift** or are never set to the right time zone.
+- **Apps and exports drop EXIF**, and Google falls back to the upload date.
+
+The filename usually still knows the truth: `IMG-20240612-WA0015.jpg`,
+`PXL_20261128_142341214.jpg`, `Screenshot_20261124_211500.png`. This tool compares the
+filename's date with Google's across your whole library, shows you what disagrees, and can
+restore the correct date in Google Photos, with a journal to undo every change.
 
 ## Quick start
 
@@ -28,6 +37,65 @@ gpda> help audit                 # all options of a command
 
 The first start signs you in to Google Photos. No Google account handy? `just demo` and
 `just demo-shell` run against a built-in mock library.
+
+## What it looks like
+
+`review` pages through every mismatch with the proposed fix, like `git log`:
+
+```text
+$ google-photos-date-auditor review
+8 of 8 mismatches from the last audit, newest first
+
+photo IMG-20261125-WA0001.jpg (DATE_MISMATCH)
+Google:    2026-11-26 18:30:00 +01:00
+Filename:  2026-11-25  (whatsapp, medium confidence)
+Off by:    Google is 1d 0h 00m 00s later than the filename
+Fix:       2026-11-25 18:30:00 +01:00  will be applied by 'fix'
+Link:      https://photos.google.com/photo/AF1Qip-whatsapp
+
+photo PXL_20261126_080000000.jpg (TIME_MISMATCH)
+Google:    2026-11-26 12:00:00 +01:00
+Filename:  2026-11-26 08:00:00 +00:00  (google_pixel, high confidence)
+Read as:   UTC (Google Pixel camera convention)
+Off by:    Google is 3h 00m 00s later than the filename
+Fix:       2026-11-26 09:00:00 +01:00  will be applied by 'fix'
+Link:      https://photos.google.com/photo/AF1Qip-time-off
+```
+
+`stats` shows how far off the dates are, and which camera or app is to blame:
+
+```text
+$ google-photos-date-auditor stats
+Off by: Google time minus filename time, 7 of 8 mismatches (last audit)
+
+     3
+    ███
+    ███
+    ███                                           2
+    ███                                          ▅▅▅
+    ███                                          ███
+ 1  ███                                          ███      1
+▃▃▃ ███                                          ███     ▃▃▃
+███ ███                                          ███     ███
+███ ███                                          ███     ███
+███ ███                                          ███     ███
+────────────────────────────────┼────────────────────────────
+1-4w    12h-1d  1-3h    1-10m    <1m     10m-1h  3-12h   1-7d
+    1-7d    3-12h   10m-1h  <1m      1-10m   1-3h    12h-1d
+               ◀ Google earlier  Google later ▶
+
+Min: 3h   Median: 1d   Max: 1w
+Whole hours under a day: 1 of 7 (often a time zone or camera clock set wrong)
+
+By filename prefix (see 'review --prefix NAME'):
+Prefix      Mismatches  Earlier  Later  Not comparable      Min   Median      Max  Whole h
+IMG                  5        3      1               1       1d       1d       1w        0
+PXL                  1        0      1               0       3h       3h       3h        1
+Screenshot           1        0      1               0  10h 45m  10h 45m  10h 45m        0
+export               1        1      0               0       2d       2d       2d        0
+```
+
+<sup>Output from `just demo` (mock library), lightly trimmed.</sup>
 
 ## Install
 
@@ -120,7 +188,6 @@ Main `scan` options (`--help` on any command lists all):
 | `--tolerance-seconds S` | 2 | Largest difference that still matches |
 | `--from-date`, `--to-date` | | Limit to these local dates (`YYYY-MM-DD`) |
 | `--include-uncertain` | off | Also apply low-confidence corrections |
-| `--include-whatsapp` | off | Also apply WhatsApp corrections |
 | `--resume`, `--offline` | off | Continue a scan / reprocess the cache without network |
 
 `review` and `stats` filter with `--show fixes|eligible|blocked`, `--category NAME` and
@@ -139,7 +206,7 @@ error, `130` interrupted (progress is saved).
 | `PXL_20261128_142341214.jpg` | UTC, to the millisecond | high |
 | `IMG_20261128_142341.jpg`, `Screenshot_20261128_142341.png` | local time | high |
 | `DSC_20261128_142341.jpg`, `20261128_142341.jpg`, `2026-11-28 14.23.41.jpg` | local time | medium |
-| `IMG-20261129-WA0015.jpg` (WhatsApp) | date only | medium, needs `--include-whatsapp` |
+| `IMG-20261129-WA0015.jpg` (WhatsApp) | date only | medium (see below) |
 | `anything_20261128_142341.jpg` | local time | low, needs `--include-uncertain` |
 
 Suffixes like `(1)`, `_1`, `~2`, `-edited`, `.PORTRAIT` and `.MP` are handled. Ambiguous names
@@ -152,8 +219,12 @@ a convention, register a parser in `parsers/registry.py`.
 - **Local-time names** match if they agree with the photo's stored offset or with `--timezone`.
   A fix is only proposed when those offsets agree; otherwise the photo is `AMBIGUOUS_TIMEZONE`.
   Times that are skipped or repeated by a DST change are flagged, never guessed.
-- **WhatsApp names** compare the date only and keep the existing time of day. They may be the
-  date received rather than taken, so a Google date earlier than the name is low confidence.
+- **WhatsApp names** carry the date the photo was received, not taken, so only the date is
+  compared and the existing time of day is kept. A photo can't be received before it was taken:
+  - Google's date is **later** than the name (a restored backup): Google is certainly wrong,
+    and the fix is applied by default.
+  - Google's date is **earlier**: it may be the real capture date, so the fix is low confidence
+    and only applied with `--include-uncertain`.
 
 Every image gets a category: `MATCH`, `DATE_MISMATCH`, `TIME_MISMATCH`,
 `DATE_AND_TIME_MISMATCH`, `UNRECOGNIZED_FILENAME`, `INVALID_FILENAME_DATE`, `MISSING_METADATA`,

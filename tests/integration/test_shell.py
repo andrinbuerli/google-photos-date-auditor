@@ -140,7 +140,7 @@ def test_errors_and_unknown_input_keep_the_shell_open(mock, config_home) -> None
     assert result.exit_code == 0, result.output
     assert "Unknown command 'frobnicate'" in result.output
     assert "no change plan" in result.output
-    assert "--include-whatsapp" in result.output  # help audit shows the scan options
+    assert "--include-uncertain" in result.output  # help audit shows the scan options
     for name in ("count", "audit", "fix", "rollback", "auth", "logout", "quit"):
         assert f"  {name}" in result.output
     assert result.output.count("gpda>") == len(lines)

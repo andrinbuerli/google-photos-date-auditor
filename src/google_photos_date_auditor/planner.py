@@ -25,13 +25,15 @@ class PlanError(ValueError):
 class EligibilityPolicy:
     """Opt-ins that widen which proposals may be applied automatically.
 
+    WhatsApp proposals need no opt-in of their own: the comparator lowers them to LOW confidence
+    when Google's date is before the filename date (Google may hold the real capture date), and
+    a photo cannot be received before it was taken, so a later Google date is certainly wrong.
+
     Attributes:
         include_uncertain: Allow LOW-confidence proposals.
-        include_whatsapp: Allow WhatsApp proposals (their dates may be receive/save dates).
     """
 
     include_uncertain: bool = False
-    include_whatsapp: bool = False
 
 
 def decide_eligibility(result: AuditResult, policy: EligibilityPolicy) -> tuple[bool, str | None]:
@@ -50,11 +52,12 @@ def decide_eligibility(result: AuditResult, policy: EligibilityPolicy) -> tuple[
         return False, "item is not owned by this account (shared or partner media)"
     if result.confidence is not Confidence.HIGH and result.confidence is not Confidence.MEDIUM:
         if not policy.include_uncertain:
+            if result.is_whatsapp:
+                return False, (
+                    "Google's date is earlier than the WhatsApp date and may be the real capture "
+                    "date; pass --include-uncertain to allow"
+                )
             return False, "low-confidence convention; pass --include-uncertain to allow"
-    if result.is_whatsapp and not policy.include_whatsapp:
-        return False, (
-            "WhatsApp filename dates may be receive/save dates; pass --include-whatsapp to allow"
-        )
     return True, None
 
 

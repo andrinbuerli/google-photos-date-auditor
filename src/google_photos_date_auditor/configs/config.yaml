@@ -30,8 +30,6 @@ backoff_max_seconds: 120.0
 request_timeout_seconds: 60.0
 # Allow low-confidence corrections to be applied.
 include_uncertain: false
-# Allow WhatsApp corrections to be applied (their dates may be receive/save dates).
-include_whatsapp: false
 # Stop all writes after an unexpected write error or failed verification.
 stop_on_failure: true
 # Directory holding session cookies; null uses the per-user config directory.

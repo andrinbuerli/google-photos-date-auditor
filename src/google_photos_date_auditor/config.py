@@ -44,7 +44,6 @@ class AppConfig:
     backoff_max_seconds: float
     request_timeout_seconds: float
     include_uncertain: bool
-    include_whatsapp: bool
     stop_on_failure: bool
     auth_dir: Path
     provider: str
@@ -150,7 +149,6 @@ def load_config(overrides: Sequence[str] = ()) -> AppConfig:
             backoff_max_seconds=float(data["backoff_max_seconds"]),
             request_timeout_seconds=float(data["request_timeout_seconds"]),
             include_uncertain=_bool(data["include_uncertain"], "include_uncertain"),
-            include_whatsapp=_bool(data["include_whatsapp"], "include_whatsapp"),
             stop_on_failure=_bool(data["stop_on_failure"], "stop_on_failure"),
             auth_dir=(
                 Path(str(data["auth_dir"])).expanduser()

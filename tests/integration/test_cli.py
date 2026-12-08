@@ -128,7 +128,6 @@ def test_max_changes_one(runtime, mock, tmp_path: Path) -> None:
         "--hot",
         "--max-changes",
         "1",
-        "--include-whatsapp",
         "--include-uncertain",
         "--num-write-workers",
         "4",
@@ -146,12 +145,17 @@ def test_low_confidence_not_applied_automatically(runtime, mock, tmp_path: Path)
     assert "low" not in {key for key, _, _ in mock.write_calls}
 
 
-def test_whatsapp_requires_explicit_inclusion(runtime, mock, tmp_path: Path) -> None:
-    scan(runtime, tmp_path / "a", "--hot")
-    assert "whatsapp" not in {key for key, _, _ in mock.write_calls}
-    assert "--include-whatsapp" in plan_entries(tmp_path / "a")["whatsapp"]["ineligible_reason"]
-    scan(runtime, tmp_path / "b", "--hot", "--include-whatsapp")
+def test_whatsapp_fixed_without_extra_flag(runtime, mock, tmp_path: Path) -> None:
+    # The mock's WhatsApp photo is dated by Google after its filename date (e.g. a restored backup).
+    scan(runtime, tmp_path, "--hot")
+    assert plan_entries(tmp_path)["whatsapp"]["eligible"]
     assert "whatsapp" in {key for key, _, _ in mock.write_calls}
+
+
+def test_include_whatsapp_flag_is_gone(runtime, mock, tmp_path: Path) -> None:
+    result = scan(runtime, tmp_path, "--include-whatsapp")
+    assert result.exit_code == 2
+    assert not mock.write_calls
 
 
 def test_outdated_plan_cannot_overwrite(runtime, mock, tmp_path: Path) -> None:
@@ -202,9 +206,9 @@ def test_scan_hot_then_rollback_hot_restores(runtime, mock, tmp_path: Path) -> N
     result = scan(runtime, tmp_path, "--hot")
     assert result.exit_code == 0, result.output
     changed = {key for key, _, _ in mock.write_calls}
-    assert changed == {"date-off", "time-off", "archived"}
+    assert changed == {"date-off", "time-off", "archived", "whatsapp"}
     events = [r["event"] for r in read_journal(tmp_path / "mutation_journal.jsonl")]
-    assert events.count("applied") == 3
+    assert events.count("applied") == 4
     rescan = scan(runtime, tmp_path / "again")
     assert (
         json.loads((tmp_path / "again" / "summary.json").read_text())["eligible_corrections"] == 0

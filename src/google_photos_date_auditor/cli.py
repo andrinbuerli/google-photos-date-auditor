@@ -823,13 +823,6 @@ def scan(
             "--include-uncertain", help="Also allow low-confidence corrections to be applied."
         ),
     ] = False,
-    include_whatsapp: Annotated[
-        bool,
-        typer.Option(
-            "--include-whatsapp",
-            help="Also allow WhatsApp corrections (their dates may be receive/save dates).",
-        ),
-    ] = False,
     resume: Annotated[
         bool,
         typer.Option("--resume", help="Continue the interrupted scan with the same options."),
@@ -865,7 +858,6 @@ def scan(
             tolerance_seconds=tolerance_seconds,
             output_dir=output_dir,
             include_uncertain=include_uncertain or None,
-            include_whatsapp=include_whatsapp or None,
         )
         out = config.output_dir
         _setup_logging(out, verbose)
@@ -889,7 +881,7 @@ def scan(
         )
         provider = None if offline else _provider(runtime, config, hot)
         progress = Progress(runtime.progress and not no_progress)
-        policy = EligibilityPolicy(config.include_uncertain, config.include_whatsapp)
+        policy = EligibilityPolicy(config.include_uncertain)
         with MetadataStore(out / METADATA_DB) as store:
             scanner = Scanner(
                 store, provider, default_registry(), _comparison(config, runtime), progress
@@ -919,7 +911,6 @@ def scan(
                     "timezone": config.timezone,
                     "tolerance_seconds": config.tolerance_seconds,
                     "include_uncertain": config.include_uncertain,
-                    "include_whatsapp": config.include_whatsapp,
                     "from_date": from_date.date().isoformat() if from_date else None,
                     "to_date": to_date.date().isoformat() if to_date else None,
                 },

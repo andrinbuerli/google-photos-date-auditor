@@ -12,7 +12,7 @@ def test_defaults() -> None:
     assert config.num_workers == 8
     assert config.num_write_workers == 1
     assert config.output_dir == Path("photo_audit")
-    assert not config.include_uncertain and not config.include_whatsapp
+    assert not config.include_uncertain
     assert config.zone().key == "Europe/Zurich"
 
 
@@ -42,7 +42,8 @@ def test_cli_overrides_take_precedence() -> None:
         ["tolerance_seconds=-1"],
         ["provider=other"],
         ["provider=mock"],
-        ["include_whatsapp=maybe"],
+        ["include_uncertain=maybe"],
+        ["include_whatsapp=true"],  # removed: WhatsApp fixes follow the confidence rules
         ["request_timeout_seconds=0"],
         ["===bad"],
     ],

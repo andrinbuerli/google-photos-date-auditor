@@ -179,3 +179,22 @@ def test_termination_signal_ends_the_shell(mock, config_home) -> None:
     result = run(make_runtime(mock, stop_requested=lambda: True), ["count", "count", "quit"])
     assert result.exit_code == 130
     assert result.output.count("gpda>") == 1
+
+
+def test_browser_path_reaches_every_sign_in_of_the_shell(mock, config_home) -> None:
+    logins = []
+
+    def browser_login(browser_path, auth_dir):
+        logins.append(browser_path)
+        return NETSCAPE
+
+    runtime = make_runtime(mock, browser_login=browser_login)
+    result = run(runtime, ["auth", "quit"], "--browser-path", "/opt/chrome")
+    assert result.exit_code == 0, result.output
+    assert logins == [Path("/opt/chrome"), Path("/opt/chrome")]
+
+
+def test_browser_path_before_a_command_points_to_auth(mock, config_home) -> None:
+    result = run(make_runtime(mock), [], "--browser-path", "/opt/chrome", "count")
+    assert result.exit_code == EXIT_USAGE
+    assert "auth --browser-path" in result.output

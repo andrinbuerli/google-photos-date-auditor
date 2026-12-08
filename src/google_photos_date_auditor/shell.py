@@ -8,7 +8,7 @@ after the person types ``yes``.
 from __future__ import annotations
 
 import shlex
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import typer
@@ -65,6 +65,7 @@ def run_shell(
     read_line: Callable[[str], str],
     *,
     session_args: Sequence[str] = (),
+    command_args: Mapping[str, Sequence[str]] | None = None,
     stop_requested: Callable[[], bool] = lambda: False,
 ) -> int:
     """Read commands until the person quits.
@@ -76,6 +77,8 @@ def run_shell(
             of input and :class:`KeyboardInterrupt` on Ctrl+C.
         session_args: Options added to every command, before the typed ones (so typed options
             win), e.g. ``["--set", "output_dir=x"]``.
+        command_args: Options added to one shell command only, keyed by its shell name, after
+            ``session_args`` and before the typed ones, e.g. ``{"auth": ["--browser-path", p]}``.
         stop_requested: Whether a termination signal arrived; checked after every command.
 
     Returns:
@@ -121,7 +124,8 @@ def run_shell(
         if "--hot" in options and not _confirm_hot(read_line):
             typer.echo("Cancelled; nothing was written.")
             continue
-        code = dispatch([*command.args, *session_args, *options])
+        extra = (command_args or {}).get(command.name, ())
+        code = dispatch([*command.args, *session_args, *extra, *options])
         if stop_requested():
             return EXIT_INTERRUPTED
         if code == EXIT_AUTH and command.name not in ("auth", "logout"):

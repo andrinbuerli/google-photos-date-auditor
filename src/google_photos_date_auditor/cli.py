@@ -208,15 +208,29 @@ def _main(
             "--version", callback=_version, is_eager=True, help="Show the version and exit."
         ),
     ] = False,
+    browser_path: Annotated[
+        Path | None,
+        typer.Option(
+            "--browser-path",
+            help="Browser for signing in, in the interactive shell (no command given).",
+        ),
+    ] = None,
 ) -> None:
     if not isinstance(ctx.obj, Runtime):
         ctx.obj = Runtime()
-    if ctx.invoked_subcommand is None:
-        if not ctx.obj.interactive():
-            typer.echo(ctx.get_help())
-            typer.echo("\nNo command given (the interactive shell needs a terminal).", err=True)
-            raise typer.Exit(EXIT_USAGE)
-        shell(ctx)
+    if ctx.invoked_subcommand is not None:
+        if browser_path is not None:
+            raise _fail(
+                "--browser-path before a command only applies to the interactive shell; use "
+                "'auth --browser-path PATH' instead",
+                EXIT_USAGE,
+            )
+        return
+    if not ctx.obj.interactive():
+        typer.echo(ctx.get_help())
+        typer.echo("\nNo command given (the interactive shell needs a terminal).", err=True)
+        raise typer.Exit(EXIT_USAGE)
+    shell(ctx, browser_path=browser_path)
 
 
 # --- shared options -------------------------------------------------------------------------------
@@ -1024,15 +1038,27 @@ def _dispatch(runtime: Runtime, args: list[str]) -> int:
 
 
 @app.command()
-def shell(ctx: typer.Context, set_: SetOpt = None) -> None:
+def shell(
+    ctx: typer.Context,
+    set_: SetOpt = None,
+    browser_path: Annotated[
+        Path | None,
+        typer.Option(
+            "--browser-path",
+            help="Browser for every sign-in in the shell (default: search).",
+        ),
+    ] = None,
+) -> None:
     """Interactive mode, also started by running the tool without a command in a terminal.
 
     Signs you in through a browser window first if no session is stored (and stops if that
     fails, e.g. on a machine without a desktop), then runs count, audit, fix, rollback, auth and
-    logout at a prompt. --set options apply to every command run in the shell.
+    logout at a prompt. --set options apply to every command run in the shell, --browser-path
+    to every sign-in.
     """
     runtime: Runtime = ctx.obj
     session = [arg for item in set_ or [] for arg in ("--set", item)]
+    auth_args = ["--browser-path", str(browser_path)] if browser_path is not None else []
     try:
         config = load_config(set_ or ())
     except ConfigError as exc:
@@ -1044,7 +1070,7 @@ def shell(ctx: typer.Context, set_: SetOpt = None) -> None:
             account = store.load().account
         except AuthenticationError:
             typer.echo("You are not signed in yet; signing in to Google Photos first.")
-            code = _dispatch(runtime, ["auth", *session])
+            code = _dispatch(runtime, ["auth", *session, *auth_args])
             if code != 0:
                 raise typer.Exit(code) from None
             account = store.load().account
@@ -1056,6 +1082,7 @@ def shell(ctx: typer.Context, set_: SetOpt = None) -> None:
         lambda args: _dispatch(runtime, args),
         runtime.read_line,
         session_args=session,
+        command_args={"auth": auth_args},
         stop_requested=runtime.stop_requested,
     )
     raise typer.Exit(code)

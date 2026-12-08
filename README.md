@@ -36,7 +36,8 @@ google-photos-date-auditor auth --expect-account you@gmail.com
 A browser window opens with a fresh, private profile. Sign in to Google Photos yourself, wait
 for your library, then close the browser (on macOS: Cmd+Q). The tool reads the session from that
 profile and deletes the profile afterwards. Nothing is typed or clicked for you, and the window is
-an ordinary browser, not an automated one. Use `--browser-path PATH` if your browser isn't found.
+an ordinary browser, not an automated one. Use `--browser-path PATH` if your browser isn't found (also before any command, for the
+interactive shell's sign-in).
 On Windows the tool looks in the usual Program Files and AppData folders. There, it reads the
 session through a random port on 127.0.0.1 that is open for a few seconds, because Windows can't
 pass the private pipe used on Linux and macOS.
@@ -240,6 +241,7 @@ An unexpected error or a failed check stops all further writes.
 | Problem | Fix |
 |---|---|
 | Exit code 3 | Run `auth` again |
+| Windows: `(uv internal error) Failed to assign child process to the job` | uv's launcher is blocked by the terminal it runs in; start the tool's Python directly: ``& "$(uv tool dir)\google-photos-date-auditor\Scripts\python.exe" -m google_photos_date_auditor`` |
 | Many HTTP 429 warnings | Add `--set requests_per_second=1` |
 | Empty page in the middle of the listing | Run `scan --resume` |
 | `--offline` says the cache is incomplete | Run `scan --resume` online first |

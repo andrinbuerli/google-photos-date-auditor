@@ -1,0 +1,42 @@
+# Default settings for google-photos-date-auditor.
+# Every value can be overridden on the command line, either with the dedicated flag
+# (e.g. --timezone) or with a Hydra override (e.g. --set requests_per_second=1).
+# There is deliberately no setting for HOT mode: it is only enabled by the --hot flag.
+
+# Zone used to interpret local wall-clock filenames (IANA name).
+timezone: Europe/Zurich
+# Differences up to this many seconds count as a match.
+tolerance_seconds: 2.0
+# Threads that parse and compare cached metadata.
+num_workers: 8
+# Concurrent metadata (filename) lookups against Google Photos. No image bytes are downloaded.
+num_download_workers: 4
+# Concurrent capture-time updates; 1 keeps writes sequential.
+num_write_workers: 1
+# Where reports, the cache and the journal are written.
+output_dir: photo_audit
+# Items per library listing request.
+page_size: 500
+# Items per metadata lookup request.
+details_batch_size: 250
+# Client-side limit for all requests to Google Photos (requests per second, shared by threads).
+requests_per_second: 2.0
+# Attempts per request, including the first, for transient failures.
+max_attempts: 6
+# Exponential backoff: first delay and maximum delay in seconds.
+backoff_base_seconds: 1.0
+backoff_max_seconds: 120.0
+# Per-request network timeout in seconds.
+request_timeout_seconds: 60.0
+# Allow low-confidence corrections to be applied.
+include_uncertain: false
+# Allow WhatsApp corrections to be applied (their dates may be receive/save dates).
+include_whatsapp: false
+# Stop all writes after an unexpected write error or failed verification.
+stop_on_failure: true
+# Directory holding session cookies; null uses the per-user config directory.
+auth_dir: null
+# Backend: "google" (gpwc) or "mock" (offline demo, needs mock_library).
+provider: google
+# JSON library for the mock provider (see examples/mock_library.json).
+mock_library: null

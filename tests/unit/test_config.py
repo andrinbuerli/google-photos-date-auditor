@@ -1,0 +1,57 @@
+from pathlib import Path
+
+import pytest
+
+from google_photos_date_auditor.config import ConfigError, load_config
+
+
+def test_defaults() -> None:
+    config = load_config()
+    assert config.timezone == "Europe/Zurich"
+    assert config.tolerance_seconds == 2.0
+    assert config.num_workers == 8
+    assert config.num_write_workers == 1
+    assert config.output_dir == Path("photo_audit")
+    assert not config.include_uncertain and not config.include_whatsapp
+    assert config.zone().key == "Europe/Zurich"
+
+
+def test_config_has_no_hot_switch() -> None:
+    assert not hasattr(load_config(), "hot")
+    with pytest.raises(ConfigError):
+        load_config(["hot=true"])
+
+
+def test_hydra_overrides() -> None:
+    config = load_config(["requests_per_second=0.5", "timezone=America/New_York"])
+    assert config.requests_per_second == 0.5
+    assert config.zone().key == "America/New_York"
+
+
+def test_cli_overrides_take_precedence() -> None:
+    config = load_config(["num_workers=3"]).with_overrides(num_workers=5, timezone=None)
+    assert config.num_workers == 5
+    assert config.timezone == "Europe/Zurich"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        ["timezone=Mars/Base"],
+        ["num_workers=0"],
+        ["tolerance_seconds=-1"],
+        ["provider=other"],
+        ["provider=mock"],
+        ["include_whatsapp=maybe"],
+        ["request_timeout_seconds=0"],
+        ["===bad"],
+    ],
+)
+def test_invalid_values(overrides) -> None:
+    with pytest.raises(ConfigError):
+        load_config(overrides)
+
+
+def test_unknown_cli_override() -> None:
+    with pytest.raises(ConfigError):
+        load_config().with_overrides(bogus=1)

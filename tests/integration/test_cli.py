@@ -623,3 +623,16 @@ def test_review_errors(runtime, tmp_path: Path) -> None:
     scan(runtime, tmp_path)
     bogus = invoke(runtime, "review", "--output-dir", str(tmp_path), "--category", "bogus")
     assert bogus.exit_code == 2 and "unknown category 'BOGUS'" in bogus.output
+
+
+def test_stats_plots_the_last_audit_offline(runtime, mock, tmp_path: Path) -> None:
+    scan(runtime, tmp_path)
+    offline = Runtime(provider_factory=no_network, now=lambda: NOW, progress=False)
+    result = invoke(offline, "stats", "--output-dir", str(tmp_path))
+    assert result.exit_code == 0, result.output
+    assert "Off by (Google time minus filename time)" in result.output
+    assert "│" in result.output or "|" in result.output
+    eligible = invoke(offline, "stats", "--output-dir", str(tmp_path), "--show", "eligible")
+    assert eligible.exit_code == 0, eligible.output
+    assert invoke(offline, "stats", "--output-dir", str(tmp_path / "none")).exit_code == 2
+    assert mock.write_calls == []

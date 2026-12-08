@@ -217,7 +217,8 @@ def test_headless_shell_walks_through_remote_sign_in(mock, config_home) -> None:
 
 def test_review_in_the_shell(mock, config_home) -> None:
     store_session(config_home / "auth")
-    result = run(make_runtime(mock), ["help", "audit", "review --show fixes", "quit"])
+    result = run(make_runtime(mock), ["help", "audit", "review --show fixes", "stats", "quit"])
     assert result.exit_code == 0, result.output
-    assert "  review" in result.output
+    assert "  review" in result.output and "  stats" in result.output
+    assert "Off by (Google time minus filename time)" in result.output
     assert "mismatches from the last audit" in result.output

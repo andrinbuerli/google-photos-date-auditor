@@ -12,6 +12,7 @@ import os
 import random
 import shlex
 import shutil
+import statistics
 import subprocess
 import sys
 from collections.abc import Iterable, Sequence
@@ -184,6 +185,11 @@ def human_difference(seconds: float | None) -> str:
     if seconds is None:
         return "not comparable"
     direction = "later" if seconds >= 0 else "earlier"
+    return f"Google is {span(seconds)} {direction} than the filename"
+
+
+def span(seconds: float) -> str:
+    """A duration without sign, e.g. ``7d 0h 00m 00s``, ``1h 02m 03.5s`` or ``0.25s``."""
     rest = abs(seconds)
     days, rest = divmod(rest, 86400)
     hours, rest = divmod(rest, 3600)
@@ -197,7 +203,7 @@ def human_difference(seconds: float | None) -> str:
         text = f"{int(minutes)}m {two_digit}s"
     else:
         text = f"{secs:g}s"
-    return f"Google is {text} {direction} than the filename"
+    return text
 
 
 def _when(value: str) -> str:
@@ -282,3 +288,104 @@ def page_text(text: str, *, terminal: bool | None = None) -> None:
         subprocess.run(command, input=text.encode("utf-8"), env=env, check=False)  # noqa: S603 - the person's own pager
     except OSError:
         typer.echo(text, nl=False)
+
+
+#: Histogram buckets by size of the difference: (upper bound in seconds, label).
+BUCKETS = (
+    (60, "< 1 min"),
+    (600, "1–10 min"),
+    (3600, "10 min–1 h"),
+    (3 * 3600, "1–3 h"),
+    (12 * 3600, "3–12 h"),
+    (86400, "12 h–1 d"),
+    (7 * 86400, "1–7 d"),
+    (30 * 86400, "1–4 wk"),
+    (365 * 86400, "1–12 mo"),
+    (float("inf"), "> 1 yr"),
+)
+_EIGHTHS = " ▏▎▍▌▋▊▉"
+_ASCII = str.maketrans({"–": "-", "│": "|"})
+
+
+def bucket_counts(items: Iterable[ReviewItem]) -> list[tuple[tuple[str, str], int]]:
+    """Counts per (side, bucket) along one axis, from "earlier, largest" to "later, largest".
+
+    Side is ``earlier`` when Google's time is before the filename's. Items without a
+    comparable difference are left out; rows outside the outermost non-empty ones are dropped.
+    """
+    counts: dict[tuple[str, str], int] = {}
+    for item in items:
+        if item.difference_seconds is None:
+            continue
+        side = "earlier" if item.difference_seconds < 0 else "later"
+        size = abs(item.difference_seconds)
+        label = next(label for bound, label in BUCKETS if size < bound)
+        counts[(side, label)] = counts.get((side, label), 0) + 1
+    axis = [("earlier", label) for _, label in reversed(BUCKETS)]
+    axis += [("later", label) for _, label in BUCKETS]
+    used = [index for index, key in enumerate(axis) if counts.get(key)]
+    if not used:
+        return []
+    return [(key, counts.get(key, 0)) for key in axis[used[0] : used[-1] + 1]]
+
+
+def _bar(value: float, unicode: bool) -> str:
+    whole, part = int(value), int((value - int(value)) * 8)
+    if not unicode:
+        return "#" * (whole + (1 if part >= 4 else 0))
+    return "█" * whole + (_EIGHTHS[part] if part else "")
+
+
+def format_stats(
+    items: Sequence[ReviewItem], *, total: int, width: int, color: bool, unicode: bool
+) -> str:
+    """A text histogram of Google time minus filename time, with a short summary.
+
+    Args:
+        items: Mismatches to plot.
+        total: Number of mismatches in the audit (for the header).
+        width: Line width to fit, in characters.
+        color: Whether to colour the bars.
+        unicode: Whether block and box characters may be used; else plain ASCII.
+    """
+    differences = [i.difference_seconds for i in items if i.difference_seconds is not None]
+    header = (
+        f"Off by (Google time minus filename time): {len(differences)} of {total} mismatches "
+        "from the last audit"
+    )
+    lines = [header, ""]
+    rows = bucket_counts(items)
+    if not rows:
+        lines.append("No comparable differences: nothing to plot.")
+    else:
+        peak = max(count for _, count in rows)
+        count_width = len(str(peak))
+        label_width = max(len(label) for (_, label), _ in rows)
+        fixed = 8 + label_width + 3 + 2 + count_width + 2 + 4
+        bar_width = max(10, width - fixed)
+        for (side, label), count in rows:
+            bar = _bar(count / peak * bar_width, unicode) if count else ""
+            padding = " " * (bar_width - len(bar))
+            if color and bar:
+                colour = typer.colors.CYAN if side == "earlier" else typer.colors.MAGENTA
+                bar = typer.style(bar, fg=colour)
+            share = f"{count / len(differences):4.0%}" if count else "    "
+            row = (
+                f"{side:<8}{label:>{label_width}} │{bar}{padding}  {count:>{count_width}}  {share}"
+            )
+            lines.append(row.rstrip())
+        lines.append("")
+        lines.append("earlier: Google's date is before the filename's; later: after it.")
+        magnitudes = [abs(d) for d in differences]
+        whole_hours = sum(1 for d in magnitudes if 3600 <= d < 86400 and d % 3600 < 1)
+        lines.append(f"Median: {span(statistics.median(magnitudes))}")
+        if whole_hours:
+            lines.append(
+                f"Whole hours under a day: {whole_hours} of {len(differences)} (often a time "
+                "zone or camera clock set wrong)"
+            )
+    not_comparable = len(items) - len(differences)
+    if not_comparable:
+        lines.append(f"Not comparable: {not_comparable} (e.g. a time-zone gap; see 'review')")
+    text = "\n".join(lines) + "\n"
+    return text if unicode else text.translate(_ASCII)

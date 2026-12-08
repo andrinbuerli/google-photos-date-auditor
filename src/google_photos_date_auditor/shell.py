@@ -41,6 +41,7 @@ COMMANDS = (
     ShellCommand(
         "review", ("review",), "Scroll the last audit's mismatches and fixes, like git log"
     ),
+    ShellCommand("stats", ("stats",), "Histogram of how far off the last audit's dates are"),
     ShellCommand("fix", ("apply",), "Apply the fix plan of the last audit"),
     ShellCommand("rollback", ("rollback",), "Undo the changes recorded by earlier fixes"),
     ShellCommand("auth", ("auth",), "Sign in again in a browser window"),

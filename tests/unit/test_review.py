@@ -1,5 +1,6 @@
 import csv
 import json
+import re
 import stat
 import sys
 from pathlib import Path
@@ -202,3 +203,63 @@ def test_pipes_and_missing_pagers_get_plain_output(tmp_path: Path, monkeypatch, 
     monkeypatch.setenv("PAGER", str(tmp_path / "no-such-pager"))
     page_text("still plain\n", terminal=True)
     assert capsys.readouterr().out == "plain\nstill plain\n"
+
+
+# --- stats ----------------------------------------------------------------------------------------
+
+from google_photos_date_auditor.review import ReviewItem, bucket_counts, format_stats  # noqa: E402
+
+
+def item(difference: float | None, category: str = "DATE_MISMATCH") -> ReviewItem:
+    return ReviewItem(
+        media_key=str(difference),
+        filename="f.jpg",
+        url="",
+        category=category,
+        convention="",
+        confidence="",
+        timezone_assumption="",
+        google_time="2026-01-01T00:00:00+00:00",
+        filename_time="",
+        difference_seconds=difference,
+        proposed_time="",
+        explanation="",
+        eligible=None,
+        ineligible_reason=None,
+    )
+
+
+def test_buckets_split_by_side_and_magnitude() -> None:
+    hour, day = 3600, 86400
+    items = [item(d) for d in (-30, 2 * hour, 2 * hour, -3 * day, 400 * day, None)]
+    counts = dict(bucket_counts(items))
+    assert counts[("earlier", "< 1 min")] == 1
+    assert counts[("later", "1–3 h")] == 2
+    assert counts[("earlier", "1–7 d")] == 1
+    assert counts[("later", "> 1 yr")] == 1
+    assert sum(counts.values()) == 5  # the not comparable one is counted separately
+    rows = [key for key, _ in bucket_counts(items)]
+    assert rows[0] == ("earlier", "1–7 d") and rows[-1] == ("later", "> 1 yr")  # outside in
+    assert ("later", "< 1 min") in rows  # empty buckets inside the range keep the shape
+
+
+def test_stats_chart(tmp_path: Path) -> None:
+    hour = 3600
+    items = [item(d) for d in [-hour] * 6 + [2 * hour] * 3 + [90.0, None]]
+    text = format_stats(items, total=11, width=60, color=False, unicode=True)
+    lines = text.splitlines()
+    assert lines[0].startswith("Off by (Google time minus filename time): 10 of 11 mismatches")
+    earlier = next(line for line in lines if "1–3 h" in line and "earlier" in line)
+    later = next(line for line in lines if "1–3 h" in line and "earlier" not in line)
+    assert earlier.count("█") > later.count("█") > 0
+    assert re.search(r"  6 +60%$", earlier)
+    assert "Not comparable: 1" in text
+    assert "Whole hours under a day: 9 of 10" in text and "time zone" in text
+    assert "Median: 1h 00m 00s" in text
+    ascii_text = format_stats(items, total=11, width=60, color=False, unicode=False)
+    assert "█" not in ascii_text and "#" in ascii_text
+
+
+def test_stats_without_comparable_differences() -> None:
+    text = format_stats([item(None)], total=1, width=60, color=False, unicode=True)
+    assert "nothing to plot" in text

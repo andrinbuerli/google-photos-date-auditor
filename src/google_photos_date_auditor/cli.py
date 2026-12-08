@@ -9,6 +9,7 @@ from __future__ import annotations
 import getpass
 import logging
 import os
+import shutil
 import signal
 import sys
 import time
@@ -85,6 +86,7 @@ from google_photos_date_auditor.reporting import (
 from google_photos_date_auditor.review import (
     ReviewError,
     format_review,
+    format_stats,
     load_review,
     page_text,
     select,
@@ -1039,6 +1041,46 @@ def review(
         page_text(
             format_review(chosen, total=len(items), color=color, sort=sort), terminal=terminal
         )
+        return 0
+
+    _guard(body)
+
+
+@app.command()
+def stats(
+    show: Annotated[
+        str,
+        typer.Option("--show", help="all, fixes, eligible or blocked (as for review)."),
+    ] = "all",
+    category: Annotated[
+        list[str] | None,
+        typer.Option("--category", help="Only this category, e.g. DATE_MISMATCH. Repeatable."),
+    ] = None,
+    output_dir: OutputOpt = None,
+    set_: SetOpt = None,
+) -> None:
+    """Plot a histogram of how far off the last audit's capture dates are.
+
+    Buckets of Google time minus filename time, from "Google earlier by over a year" to "Google
+    later by over a year", with the median and the number of whole-hour differences. Reads the
+    reports in the output directory and never contacts Google Photos.
+    """
+
+    def body() -> int:
+        config = _config(set_, output_dir=output_dir)
+        items = load_review(config.output_dir)
+        chosen = select(items, show=show, categories=category or ())
+        terminal = sys.stdout.isatty()
+        encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+        try:
+            "█▏│–".encode(encoding)
+            unicode = True
+        except (UnicodeEncodeError, LookupError):
+            unicode = False
+        width = min(shutil.get_terminal_size((80, 24)).columns, 100)
+        color = terminal and not os.environ.get("NO_COLOR")
+        text = format_stats(chosen, total=len(items), width=width, color=color, unicode=unicode)
+        typer.echo(text, nl=False)
         return 0
 
     _guard(body)

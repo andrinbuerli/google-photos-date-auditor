@@ -108,6 +108,7 @@ gpda> count                      # count images (read-only)
 gpda> audit                      # compare dates, write reports and a fix plan (read-only)
 gpda> review                     # scroll the mismatches and proposed fixes, like git log
 gpda> review --sample 20         # 20 random ones, to spot-check before fixing
+gpda> stats                      # histogram of how far off the dates are
 gpda> fix --hot --max-changes 1  # fix one photo; asks you to type 'yes' first
 gpda> rollback --hot             # undo the fixes
 gpda> help audit                 # all options of a command
@@ -157,6 +158,11 @@ whether `fix` would apply it, and a link to the photo), newest first, in your pa
 or `less`: space to scroll, `q` to quit). `--show fixes|eligible|blocked` and `--category NAME`
 filter, `--sort difference` puts the largest discrepancies first, and `--sample N [--seed S]`
 picks N at random.
+
+`stats` plots a histogram of the same data in the terminal: how many photos Google dates
+earlier or later than their filename, in buckets from under a minute to over a year, with the
+median and the number of whole-hour differences (usually a time zone or a camera clock set
+wrong). It takes the same `--show` and `--category` filters.
 
 Exit codes:
 

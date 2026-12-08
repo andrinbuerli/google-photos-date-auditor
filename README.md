@@ -3,6 +3,8 @@
 Find photos in Google Photos whose capture date disagrees with the date in their filename, and
 fix them.
 
+<p align="center"><img src="docs/images/stats.svg" alt="stats: a histogram of how much earlier or later Google's dates are than the filenames, and a table by filename prefix" width="100%"></p>
+
 > **Dry run by default.** Nothing in your library changes unless you pass `--hot`.
 
 Capture dates go wrong more often than you'd think:
@@ -38,17 +40,12 @@ gpda> help audit                 # all options of a command
 The first start signs you in to Google Photos. No Google account handy? `just demo` and
 `just demo-shell` run against a built-in mock library.
 
-## What it looks like
-
 `review` pages through every mismatch with the proposed fix, like `git log`:
 
 <p align="center"><img src="docs/images/review.svg" alt="review: one entry per photo with Google's date, the filename's date, how far off it is and the proposed fix" width="100%"></p>
 
-`stats` shows how far off the dates are, and which camera or app is to blame:
-
-<p align="center"><img src="docs/images/stats.svg" alt="stats: a histogram of how much earlier or later Google's dates are than the filenames, and a table by filename prefix" width="100%"></p>
-
-<sup>Real output from the offline demo: the mock library plus ~500 generated photos; regenerate with `just readme-screenshots`.</sup>
+<sup>Screenshots: real output from the offline demo (the mock library plus ~500 generated photos);
+regenerate with `just readme-screenshots`.</sup>
 
 ## Install
 

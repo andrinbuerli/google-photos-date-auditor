@@ -12,3 +12,33 @@ wheels/
 .venv
 
 .vscode/settings.json
+
+# Tool output: metadata cache, reports, mutation journals, logs (private photo metadata)
+photo_audit/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.jsonl
+audit.log
+change_plan.json
+summary.json
+*_summary.json
+
+# Credentials, sessions and cookies (full access to a Google account)
+cookies*.txt
+*cookies*.txt
+*.cookies
+auth/
+account.json
+session/
+*.session
+credentials*.json
+token*.json
+.env.*
+
+# Test and coverage artefacts
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.ruff_cache/

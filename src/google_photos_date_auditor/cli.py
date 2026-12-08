@@ -138,6 +138,7 @@ app = typer.Typer(
     ),
     no_args_is_help=True,
     add_completion=False,
+    rich_markup_mode=None,
     pretty_exceptions_enable=False,
 )
 
@@ -187,14 +188,14 @@ OutputOpt = Annotated[
     Path | None,
     typer.Option(
         "--output-dir",
-        help="Directory for the cache, reports, journal and audit.log [default: photo_audit].",
+        help="Directory for the cache, reports, journal and audit.log (default: photo_audit).",
     ),
 ]
 TimezoneOpt = Annotated[
     str | None,
     typer.Option(
         "--timezone",
-        help="IANA zone for local-time filenames [default: Europe/Zurich].",
+        help="IANA zone for local-time filenames (default: Europe/Zurich).",
     ),
 ]
 NoProgressOpt = Annotated[
@@ -211,15 +212,20 @@ WriteWorkersOpt = Annotated[
     typer.Option(
         "--num-write-workers",
         min=1,
-        help="Concurrent capture-time updates [default: 1, i.e. sequential].",
+        help="Concurrent capture-time updates (default: 1, i.e. sequential).",
     ),
 ]
 
 
 class _TqdmHandler(logging.Handler):
-    """Console log handler that does not break progress bars."""
+    """Console log handler that does not break progress bars.
+
+    Records logged with ``extra={"file_only": True}`` are skipped (already shown to the user).
+    """
 
     def emit(self, record: logging.LogRecord) -> None:
+        if getattr(record, "file_only", False):
+            return
         try:
             tqdm.write(self.format(record), file=sys.stderr)
         except Exception:  # noqa: BLE001 - logging must never raise
@@ -252,8 +258,11 @@ def _setup_logging(output_dir: Path | None, verbose: bool) -> None:
         logging.getLogger(name).setLevel(logging.WARNING)
 
 
-def _banner(hot: bool, command: str) -> str:
-    if hot:
+def _banner(hot: bool, command: str, read_only: bool = False) -> str:
+    if read_only:
+        text = f"DRY RUN ({command}): read-only command; Google Photos is never modified."
+        color = typer.colors.GREEN
+    elif hot:
         text = (
             f"HOT MODE ({command}): eligible corrections WILL be written to Google Photos.\n"
             "Every write is journaled and verified; see --max-changes to limit them."
@@ -295,7 +304,7 @@ def _provider(runtime: Runtime, config: AppConfig, hot: bool) -> PhotosProvider:
 
 
 def _fail(message: str, code: int) -> typer.Exit:
-    logger.error(message)
+    logger.error(message, extra={"file_only": True})
     typer.secho(f"Error: {message}", fg=typer.colors.RED, err=True)
     return typer.Exit(code)
 
@@ -427,7 +436,7 @@ def auth(
     auth_dir: Annotated[
         Path | None,
         typer.Option(
-            "--auth-dir", help="Where to keep credentials [default: per-user config directory]."
+            "--auth-dir", help="Where to keep credentials (default: per-user config directory)."
         ),
     ] = None,
     set_: SetOpt = None,
@@ -439,7 +448,7 @@ def auth(
     copied with owner-only permissions and never logged or sent anywhere but photos.google.com.
     """
     runtime: Runtime = ctx.obj
-    _banner(False, "auth")
+    _banner(False, "auth", read_only=True)
     _setup_logging(None, verbose)
 
     def body() -> int:
@@ -481,7 +490,7 @@ def count(
     """Count accessible images (library + archive) without downloading anything."""
     runtime: Runtime = ctx.obj
     started = time.monotonic()
-    mode = _banner(False, "count")
+    mode = _banner(False, "count", read_only=True)
 
     def body() -> int:
         config = _config(set_, output_dir=output_dir)
@@ -535,14 +544,14 @@ def scan(
     hot: HotOpt = False,
     num_workers: Annotated[
         int | None,
-        typer.Option("--num-workers", min=1, help="Threads comparing timestamps [default: 8]."),
+        typer.Option("--num-workers", min=1, help="Threads comparing timestamps (default: 8)."),
     ] = None,
     num_download_workers: Annotated[
         int | None,
         typer.Option(
             "--num-download-workers",
             min=1,
-            help="Concurrent metadata lookups (filenames, times; never image bytes) [default: 4].",
+            help="Concurrent metadata lookups (filenames, times; never image bytes) (default: 4).",
         ),
     ] = None,
     num_write_workers: WriteWorkersOpt = None,
@@ -550,7 +559,7 @@ def scan(
     tolerance_seconds: Annotated[
         float | None,
         typer.Option(
-            "--tolerance-seconds", min=0, help="Max difference counted as a match [default: 2]."
+            "--tolerance-seconds", min=0, help="Max difference counted as a match (default: 2)."
         ),
     ] = None,
     from_date: Annotated[
@@ -770,7 +779,7 @@ def apply(
     journal: Annotated[
         Path | None,
         typer.Option(
-            "--journal", help="Mutation journal to append to [default: OUTPUT_DIR/" + JOURNAL + "]."
+            "--journal", help="Mutation journal to append to (default: OUTPUT_DIR/" + JOURNAL + ")."
         ),
     ] = None,
     output_dir: OutputOpt = None,
@@ -848,7 +857,7 @@ def rollback(
         Path | None,
         typer.Option(
             "--rollback-journal",
-            help="Journal for the restore writes [default: JOURNAL.rollback.jsonl].",
+            help="Journal for the restore writes (default: JOURNAL.rollback.jsonl).",
         ),
     ] = None,
     output_dir: OutputOpt = None,

@@ -31,8 +31,14 @@ jobs:
         run: uv run ruff check .
       - name: Type check
         run: uv run pyright
+      # Coverage is enforced on Linux only, where every test runs; Windows skips the tests of
+      # POSIX-only code (remote sign-in, the fake browser), so its coverage cannot reach the bar.
       - name: Tests (offline only; live tests are opt-in and never run in CI)
+        if: runner.os == 'Linux'
         run: uv run pytest -q --cov --cov-report=term --cov-fail-under=90
+      - name: Tests (offline only; coverage is enforced on Linux)
+        if: runner.os != 'Linux'
+        run: uv run pytest -q
       - name: Build and smoke-test the wheel
         run: |
           uv build

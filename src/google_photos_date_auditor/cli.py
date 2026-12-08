@@ -1,6 +1,7 @@
-"""Command-line interface: ``google-photos-date-auditor auth|count|scan|apply|rollback``.
+"""Command-line interface: ``google-photos-date-auditor auth|count|scan|apply|rollback|shell``.
 
-Every command is DRY RUN unless ``--hot`` is passed, and says so prominently on stderr.
+Without a command, in a terminal, it starts the interactive shell (:mod:`.shell`). Every command
+is DRY RUN unless ``--hot`` is passed, and says so prominently on stderr.
 """
 
 from __future__ import annotations
@@ -76,9 +77,13 @@ from google_photos_date_auditor.reporting import (
 )
 from google_photos_date_auditor.rollback import default_rollback_journal, rollback_mutations
 from google_photos_date_auditor.scanner import ScanError, Scanner, ScanOptions
+from google_photos_date_auditor.shell import enable_line_editing, help_text, run_shell
 from google_photos_date_auditor.storage import MetadataStore, ScanScope, StorageError
 
 logger = logging.getLogger("google_photos_date_auditor")
+
+#: Set by the SIGTERM/SIGHUP handler; tells the interactive shell to end after the current command.
+_signal_received: int | None = None
 
 EXIT_FAILURES = 1
 EXIT_USAGE = 2
@@ -144,6 +149,9 @@ class Runtime:
             directory) and returns the session as cookies.txt content.
         now: Current time.
         progress: Whether to show progress bars.
+        interactive: Whether a person is at a terminal (decides what no arguments do).
+        read_line: Prompts for and returns one line of input (the shell's reader).
+        stop_requested: Whether SIGTERM/SIGHUP arrived (ends the shell).
     """
 
     provider_factory: Callable[[AppConfig], PhotosProvider] = default_provider_factory
@@ -162,15 +170,23 @@ class Runtime:
     )
     now: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
     progress: bool = True
+    interactive: Callable[[], bool] = field(
+        default=lambda: sys.stdin.isatty() and sys.stdout.isatty()
+    )
+    read_line: Callable[[str], str] = input
+    stop_requested: Callable[[], bool] = field(default=lambda: _signal_received is not None)
 
+
+PROG = "google-photos-date-auditor"
 
 app = typer.Typer(
-    name="google-photos-date-auditor",
+    name=PROG,
     help=(
         "Audit Google Photos capture dates against timestamps in filenames and, only with "
-        "--hot, correct them. Every command is a DRY RUN unless --hot is given."
+        "--hot, correct them. Every command is a DRY RUN unless --hot is given. Run without a "
+        "command for the interactive shell."
     ),
-    no_args_is_help=True,
+    invoke_without_command=True,
     add_completion=False,
     rich_markup_mode=None,
     pretty_exceptions_enable=False,
@@ -195,6 +211,12 @@ def _main(
 ) -> None:
     if not isinstance(ctx.obj, Runtime):
         ctx.obj = Runtime()
+    if ctx.invoked_subcommand is None:
+        if not ctx.obj.interactive():
+            typer.echo(ctx.get_help())
+            typer.echo("\nNo command given (the interactive shell needs a terminal).", err=True)
+            raise typer.Exit(EXIT_USAGE)
+        shell(ctx)
 
 
 # --- shared options -------------------------------------------------------------------------------
@@ -984,6 +1006,61 @@ def rollback(
     _guard(body)
 
 
+def _dispatch(runtime: Runtime, args: list[str]) -> int:
+    """Run one command line inside the shell and return its exit code instead of exiting."""
+    command = typer.main.get_command(app)
+    try:
+        result = command.main(args=args, prog_name=PROG, obj=runtime, standalone_mode=False)
+    except typer.Abort:
+        return EXIT_INTERRUPTED
+    except typer.TyperException as exc:  # usage errors such as an unknown option
+        show = getattr(exc, "show", None)
+        if callable(show):
+            show()
+        else:  # pragma: no cover - every TyperException raised by parsing has show()
+            typer.secho(f"Error: {exc.format_message()}", fg=typer.colors.RED, err=True)
+        return exc.exit_code
+    return result if isinstance(result, int) else 0
+
+
+@app.command()
+def shell(ctx: typer.Context, set_: SetOpt = None) -> None:
+    """Interactive mode, also started by running the tool without a command in a terminal.
+
+    Signs you in through a browser window first if no session is stored (and stops if that
+    fails, e.g. on a machine without a desktop), then runs count, audit, fix, rollback, auth and
+    logout at a prompt. --set options apply to every command run in the shell.
+    """
+    runtime: Runtime = ctx.obj
+    session = [arg for item in set_ or [] for arg in ("--set", item)]
+    try:
+        config = load_config(set_ or ())
+    except ConfigError as exc:
+        raise _fail(str(exc), EXIT_USAGE) from exc
+    typer.secho(f"{PROG} {__version__}: interactive mode", bold=True)
+    if config.provider == "google":
+        store = AuthStore(config.auth_dir)
+        try:
+            account = store.load().account
+        except AuthenticationError:
+            typer.echo("You are not signed in yet; signing in to Google Photos first.")
+            code = _dispatch(runtime, ["auth", *session])
+            if code != 0:
+                raise typer.Exit(code) from None
+            account = store.load().account
+        typer.echo(f"Signed in as {account}.")
+    typer.echo(help_text())
+    if runtime.read_line is input:
+        enable_line_editing()
+    code = run_shell(
+        lambda args: _dispatch(runtime, args),
+        runtime.read_line,
+        session_args=session,
+        stop_requested=runtime.stop_requested,
+    )
+    raise typer.Exit(code)
+
+
 def install_signal_handlers() -> None:
     """Treat SIGTERM and SIGHUP like Ctrl+C.
 
@@ -993,6 +1070,8 @@ def install_signal_handlers() -> None:
     """
 
     def interrupt(signum: int, frame: object) -> None:
+        global _signal_received
+        _signal_received = signum
         raise KeyboardInterrupt(f"received signal {signum}")
 
     for name in ("SIGTERM", "SIGHUP"):

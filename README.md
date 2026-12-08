@@ -64,6 +64,28 @@ cleanly, like Ctrl+C: writes in progress finish and are journaled, and `scan --r
 
 ## Usage
 
+Run the tool without a command to use it interactively:
+
+```text
+$ google-photos-date-auditor
+google-photos-date-auditor 0.1.0: interactive mode
+You are not signed in yet; signing in to Google Photos first.
+...
+Signed in as you@gmail.com.
+gpda> count                      # count images (read-only)
+gpda> audit                      # compare dates, write reports and a fix plan (read-only)
+gpda> fix --hot --max-changes 1  # fix one photo; asks you to type 'yes' first
+gpda> rollback --hot             # undo the fixes
+gpda> help audit                 # all options of a command
+gpda> quit
+```
+
+On first start it opens the browser sign-in described above; on a machine without a desktop it
+stops there. `audit` is `scan` and `fix` is `apply`; every option below works in the shell too.
+`just demo-shell` tries it offline against the mock library.
+
+The same commands run directly, for scripts and `nohup`:
+
 ```bash
 google-photos-date-auditor count                        # count images (read-only)
 google-photos-date-auditor scan --num-workers 16        # audit (dry run)

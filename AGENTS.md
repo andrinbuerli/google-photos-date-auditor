@@ -25,6 +25,8 @@
 ## Project notes
 
 - Entry point: `google-photos-date-auditor` (`src/google_photos_date_auditor/cli.py`); try it offline with `just demo`.
+- Without a command in a terminal it starts the interactive shell (`shell.py`, `just demo-shell`): it signs in first if needed, then dispatches each typed line to the normal commands, and asks for `yes` before any `--hot` command.
+- `auth` only signs in through a local browser window (or imports `--cookies PATH`); it must fail on machines without a desktop, never fall back to pasting cookies.
 - Configuration: Hydra composes `src/google_photos_date_auditor/configs/config.yaml` (packaged so `uv tool install` works); CLI flags override it, `--set key=value` passes Hydra overrides. Never add a config key that enables HOT mode: only the `--hot` flag may.
 - wandb is deliberately not used here: photo metadata must never leave the machine except to Google Photos itself.
 - Safety invariants (each has explicit tests; keep them green):

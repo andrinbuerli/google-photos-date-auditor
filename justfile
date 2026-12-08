@@ -49,6 +49,17 @@ demo:
         --set provider=mock --set mock_library=library.json
     echo "Demo output in $dir/photo_audit"
 
+# Offline interactive shell against a copy of examples/mock_library.json (never touches Google)
+demo-shell:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir="$(mktemp -d)"
+    cp examples/mock_library.json "$dir/library.json"
+    cd "$dir"
+    uv run --project "{{justfile_directory()}}" google-photos-date-auditor shell \
+        --set provider=mock --set mock_library=library.json
+    echo "Demo output in $dir/photo_audit"
+
 # Read-only checks against your real library (needs `auth` first); never modifies anything
 live-test:
     GPDA_LIVE_TESTS=1 uv run pytest -q -m live tests/integration/test_live_google_photos.py

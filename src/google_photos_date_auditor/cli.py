@@ -1010,7 +1010,8 @@ def review(
     prefix: Annotated[
         list[str] | None,
         typer.Option(
-            "--prefix", help="Only filenames with this prefix, e.g. PXL_ or IMG-. Repeatable."
+            "--prefix",
+            help="Only filenames with this prefix, e.g. PXL or IMG (also IMG_, IMG-). Repeatable.",
         ),
     ] = None,
     by_prefix: Annotated[
@@ -1075,7 +1076,8 @@ def stats(
     prefix: Annotated[
         list[str] | None,
         typer.Option(
-            "--prefix", help="Only filenames with this prefix, e.g. PXL_ or IMG-. Repeatable."
+            "--prefix",
+            help="Only filenames with this prefix, e.g. PXL or IMG (also IMG_, IMG-). Repeatable.",
         ),
     ] = None,
     by_prefix: Annotated[

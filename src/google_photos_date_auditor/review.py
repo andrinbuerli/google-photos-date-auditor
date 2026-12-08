@@ -112,14 +112,15 @@ def load_review(directory: Path) -> list[ReviewItem]:
     return items
 
 
-_PREFIX = re.compile(r"[A-Za-z]+[_-]?")
+_PREFIX = re.compile(r"[A-Za-z]+")
 NO_PREFIX = "(no prefix)"
 
 
 def filename_prefix(filename: str) -> str:
-    """Leading letters of a filename plus a following ``_`` or ``-``, e.g. ``PXL_``, ``IMG-``.
+    """Leading letters of a filename: ``IMG_1.jpg`` and ``IMG-1.jpg`` both give ``IMG``.
 
-    Names that do not start with a letter get :data:`NO_PREFIX`.
+    The separator after the letters is ignored so one camera's or app's files stay together;
+    case is kept as written. Names that do not start with a letter get :data:`NO_PREFIX`.
     """
     match = _PREFIX.match(filename)
     return match.group(0) if match else NO_PREFIX
@@ -162,8 +163,8 @@ def select(
         show: ``all``; ``fixes`` (a fix is proposed); ``eligible`` (``fix`` would apply it);
             ``blocked`` (no fix would be applied).
         categories: Keep only these categories (case-insensitive); empty keeps all.
-        prefixes: Keep only these filename prefixes (see :func:`filename_prefix`;
-            case-insensitive); empty keeps all.
+        prefixes: Keep only these filename prefixes (see :func:`filename_prefix`; case and a
+            trailing ``_`` or ``-`` ignored, so ``IMG_`` matches ``IMG-`` too); empty keeps all.
         sort: ``time`` (Google capture time, newest first) or ``difference`` (largest first).
         sample: Keep this many, chosen at random (all if there are fewer).
         seed: Seed for ``sample``, to get the same sample again.
@@ -176,7 +177,7 @@ def select(
     if sort not in SORT_CHOICES:
         raise ReviewError(f"--sort must be one of {', '.join(SORT_CHOICES)}")
     wanted = {name.upper() for name in categories}
-    wanted_prefixes = {prefix.casefold() for prefix in prefixes}
+    wanted_prefixes = {prefix.rstrip("_-").casefold() for prefix in prefixes}
     known = {category.value for category in Category}
     for name in sorted(wanted - known):
         raise ReviewError(f"unknown category {name!r}; use one of {', '.join(sorted(known))}")

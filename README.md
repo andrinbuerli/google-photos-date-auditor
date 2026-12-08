@@ -30,12 +30,15 @@ choice are in [docs/provider-evaluation.md](docs/provider-evaluation.md).
 1. In a private browser window, sign in to [photos.google.com](https://photos.google.com/).
 2. Export the cookies as `cookies.txt`, for example with *Get cookies.txt LOCALLY*.
 3. Close the private window.
-4. Run:
+4. Run this in the folder containing `cookies.txt`:
 
 ```bash
-google-photos-date-auditor auth --cookies cookies.txt --expect-account you@gmail.com
+google-photos-date-auditor auth --expect-account you@gmail.com
 rm cookies.txt   # the tool keeps a private copy
 ```
+
+If the file is somewhere else, pass `--cookies PATH`. You only do this once: later commands use
+the stored copy.
 
 The session is bound to that account. Later runs refuse to continue if the session belongs to a
 different account. `auth --logout` deletes the stored cookies.

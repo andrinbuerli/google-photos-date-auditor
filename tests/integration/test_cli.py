@@ -327,9 +327,28 @@ def test_auth_stores_and_binds_session(tmp_path: Path) -> None:
     assert not (auth_dir / "cookies.txt").exists()
 
 
-def test_auth_requires_cookies(tmp_path: Path) -> None:
-    result = invoke(Runtime(progress=False), "auth", "--auth-dir", str(tmp_path))
+def test_auth_defaults_to_cookies_txt_in_current_directory(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cookies.txt").write_text("# Netscape HTTP Cookie File\n")
+    seen = []
+
+    def verifier(path, index, expected, config):
+        seen.append(path)
+        return "me@example.com"
+
+    runtime = Runtime(auth_verifier=verifier, now=lambda: NOW, progress=False)
+    result = invoke(runtime, "auth", "--auth-dir", str(tmp_path / "auth"))
+    assert result.exit_code == 0, result.output
+    assert seen == [Path("cookies.txt")]
+    assert (tmp_path / "auth" / "cookies.txt").exists()
+
+
+def test_auth_without_cookies_file_explains(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = invoke(Runtime(progress=False), "auth", "--auth-dir", str(tmp_path / "auth"))
     assert result.exit_code == 2
+    assert "cookies.txt" in result.output
+    assert "--cookies" in result.output
 
 
 def test_mock_provider_from_config(tmp_path: Path) -> None:

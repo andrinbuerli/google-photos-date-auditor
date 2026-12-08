@@ -410,15 +410,12 @@ def _local_midnight(day: date, config: AppConfig) -> int:
 def auth(
     ctx: typer.Context,
     cookies: Annotated[
-        Path | None,
+        Path,
         typer.Option(
             "--cookies",
-            exists=True,
-            dir_okay=False,
-            readable=True,
             help="Netscape cookies.txt exported from a signed-in photos.google.com session.",
         ),
-    ] = None,
+    ] = Path("cookies.txt"),
     account_index: Annotated[
         int,
         typer.Option(
@@ -460,8 +457,11 @@ def auth(
             removed = store.clear()
             typer.echo("Stored session deleted." if removed else "No stored session found.")
             return 0
-        if cookies is None:
-            raise typer.BadParameter("--cookies is required (or use --logout)")
+        if not cookies.is_file():
+            raise ConfigError(
+                f"no cookies file at {cookies}; export one from photos.google.com, save it as "
+                "cookies.txt in this folder, or pass --cookies PATH"
+            )
         account = runtime.auth_verifier(cookies, account_index, expect_account, config)
         store.save_cookies(cookies)
         store.bind_account(account, account_index)

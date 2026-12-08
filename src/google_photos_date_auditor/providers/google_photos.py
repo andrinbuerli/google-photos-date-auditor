@@ -395,7 +395,7 @@ class AuthStore:
         if not self.cookies_path.is_file() or not self.account_path.is_file():
             raise AuthenticationError(
                 f"not authenticated (nothing in {self.directory}); run "
-                "'google-photos-date-auditor auth --cookies cookies.txt'"
+                "'google-photos-date-auditor auth' in the folder containing cookies.txt"
             )
         try:
             data = json.loads(self.account_path.read_text(encoding="utf-8"))

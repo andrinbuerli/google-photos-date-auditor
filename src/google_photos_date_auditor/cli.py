@@ -53,6 +53,12 @@ from google_photos_date_auditor.providers.base import (
     ResilientProvider,
     RetryPolicy,
 )
+from google_photos_date_auditor.providers.browser_login import (
+    BrowserLoginError,
+    find_browser,
+    profile_dir_for,
+    sign_in_with_browser,
+)
 from google_photos_date_auditor.providers.cookies import CookieFormatError, read_paste, to_netscape
 from google_photos_date_auditor.providers.google_photos import AuthStore, GooglePhotosProvider
 from google_photos_date_auditor.providers.mock import MockPhotosProvider
@@ -106,6 +112,21 @@ def default_provider_factory(config: AppConfig) -> PhotosProvider:
     )
 
 
+BROWSER_INSTRUCTIONS = """\
+A browser window is opening. Sign in to Google Photos there and wait until your library shows.
+Then close the browser (on macOS quit it with Cmd+Q). Nothing is typed or clicked for you."""
+
+
+def _browser_login(browser_path: Path | None, auth_dir: Path) -> str:
+    """Default :attr:`Runtime.browser_login`: sign in with a local Chromium-based browser."""
+    browser = find_browser(browser_path)
+    return sign_in_with_browser(
+        browser,
+        profile_dir_for(browser, auth_dir),
+        on_open=lambda: typer.echo(BROWSER_INSTRUCTIONS, err=True),
+    )
+
+
 @dataclass
 class Runtime:
     """Injected dependencies (tests replace these through ``CliRunner.invoke(obj=...)``).
@@ -113,6 +134,8 @@ class Runtime:
     Attributes:
         provider_factory: Builds the backend from the configuration.
         auth_verifier: Validates a cookies file; returns the signed-in account.
+        browser_login: Opens a browser for sign-in (browser path or None to search, auth
+            directory) and returns the session as cookies.txt content.
         now: Current time.
         progress: Whether to show progress bars.
     """
@@ -127,6 +150,9 @@ class Runtime:
                 timeout=config.request_timeout_seconds,
             ).account
         )
+    )
+    browser_login: Callable[[Path | None, Path], str] = field(
+        default=lambda browser_path, auth_dir: _browser_login(browser_path, auth_dir)
     )
     now: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
     progress: bool = True
@@ -412,6 +438,7 @@ DEFAULT_COOKIES = Path("cookies.txt")
 
 PASTE_INSTRUCTIONS = """\
 No cookies.txt here, so paste the cookies of a signed-in photos.google.com tab instead.
+(On a computer with a desktop, 'auth --browser' opens a sign-in window instead.)
 On any computer, open photos.google.com (signed in), press F12, open the Network tab, reload,
 click the first request, and copy the value of the "cookie" request header.
 A cookies.txt or a JSON cookie export can be pasted too.
@@ -465,6 +492,17 @@ def auth(
             help="Refuse the session unless it belongs to this e-mail address.",
         ),
     ] = None,
+    browser: Annotated[
+        bool,
+        typer.Option(
+            "--browser",
+            help="Open a Chrome/Chromium/Edge/Brave window, sign in there, and take its cookies.",
+        ),
+    ] = False,
+    browser_path: Annotated[
+        Path | None,
+        typer.Option("--browser-path", help="Browser executable for --browser (default: search)."),
+    ] = None,
     logout: Annotated[
         bool, typer.Option("--logout", help="Delete the stored session cookies and exit.")
     ] = False,
@@ -493,11 +531,20 @@ def auth(
             removed = store.clear()
             typer.echo("Stored session deleted." if removed else "No stored session found.")
             return 0
+        if browser and cookies is not None:
+            raise ConfigError("use either --browser or --cookies, not both")
         if cookies is not None and not cookies.is_file():
             raise ConfigError(f"no cookies file at {cookies}")
         source = cookies or DEFAULT_COOKIES
         staged = None
-        if not source.is_file():
+        if browser:
+            try:
+                content = runtime.browser_login(browser_path, store.directory)
+            except BrowserLoginError as exc:
+                raise AuthenticationError(str(exc)) from None
+            staged = store.stage_cookies(content)
+            source = staged
+        elif not source.is_file():
             staged = store.stage_cookies(_read_pasted_cookies())
             source = staged
         try:

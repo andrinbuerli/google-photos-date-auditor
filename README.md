@@ -27,7 +27,18 @@ Google's official API can't read an existing library, so the tool uses the cooki
 session through [gpwc](https://github.com/xob0t/google_photos_web_client). The reasons for this
 choice are in [docs/provider-evaluation.md](docs/provider-evaluation.md).
 
-Run `auth` and paste the cookies when asked. Nothing has to be copied to the machine as a file,
+On a computer with a desktop and Chrome, Chromium, Edge or Brave installed:
+
+```bash
+google-photos-date-auditor auth --browser --expect-account you@gmail.com
+```
+
+A browser window opens with a fresh, private profile. Sign in to Google Photos yourself, wait
+for your library, then close the browser (on macOS: Cmd+Q). The tool reads the session from that
+profile and deletes the profile afterwards. Nothing is typed or clicked for you, and the window is
+an ordinary browser, not an automated one. Use `--browser-path PATH` if your browser isn't found.
+
+Without `--browser`, run `auth` and paste the cookies when asked. Nothing has to be copied to the machine as a file,
 so this also works over SSH on a server or NAS:
 
 ```bash
@@ -52,7 +63,9 @@ different account. `auth --logout` deletes the stored cookies.
 
 ### On a headless machine (server, NAS, SSH-only)
 
-`auth` works over SSH as shown above; nothing else needs a browser or a display.
+`auth` works over SSH by pasting, as shown above; nothing else needs a browser or a display. If
+the machine has a browser installed and you connect with `ssh -X`, `auth --browser` shows the
+sign-in window on your own screen instead.
 
 Google may sign out a session it sees from a new IP address. If `auth` or a later run fails with
 exit code 3, copy fresh cookies and run `auth` again.

@@ -457,3 +457,55 @@ def test_private_outputs_are_owner_only(runtime, tmp_path: Path) -> None:
     scan(runtime, tmp_path, "--hot")
     for name in [*EXPECTED_FILES, "mutation_journal.jsonl"]:
         assert (tmp_path / name).stat().st_mode & 0o077 == 0, name
+
+
+def test_auth_browser_stores_session_from_browser_login(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cookies.txt").write_text("# Netscape HTTP Cookie File\n")  # ignored
+    netscape = "# Netscape HTTP Cookie File\n.google.com\tTRUE\t/\tTRUE\t\tSID\tbrowser-secret\n"
+    logins, seen = [], []
+
+    def browser_login(browser_path, auth_dir):
+        logins.append((browser_path, auth_dir))
+        return netscape
+
+    def verifier(path, index, expected, config):
+        seen.append(path.read_text())
+        return "me@example.com"
+
+    auth_dir = tmp_path / "auth"
+    runtime = Runtime(auth_verifier=verifier, browser_login=browser_login, progress=False)
+    result = invoke(
+        runtime, "auth", "--browser", "--browser-path", "/opt/chrome", "--auth-dir", str(auth_dir)
+    )
+    assert result.exit_code == 0, result.output
+    assert logins == [(Path("/opt/chrome"), auth_dir)]
+    assert seen == [netscape]
+    assert (auth_dir / "cookies.txt").read_text() == netscape
+    assert "browser-secret" not in result.output
+    assert sorted(p.name for p in auth_dir.iterdir()) == ["account.json", "cookies.txt"]
+
+
+def test_auth_browser_failure_is_an_auth_error(tmp_path: Path) -> None:
+    from google_photos_date_auditor.providers.browser_login import BrowserLoginError
+
+    def browser_login(browser_path, auth_dir):
+        raise BrowserLoginError("the browser was closed before you signed in")
+
+    result = invoke(
+        Runtime(browser_login=browser_login, progress=False),
+        "auth",
+        "--browser",
+        "--auth-dir",
+        str(tmp_path / "auth"),
+    )
+    assert result.exit_code == 3
+    assert "closed before you signed in" in result.output
+
+
+def test_auth_browser_and_cookies_are_exclusive(tmp_path: Path) -> None:
+    result = invoke(
+        Runtime(progress=False), "auth", "--browser", "--cookies", "c.txt", "--auth-dir", "a"
+    )
+    assert result.exit_code == 2
+    assert "--browser" in result.output

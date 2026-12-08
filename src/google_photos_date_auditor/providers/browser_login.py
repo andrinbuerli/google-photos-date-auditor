@@ -16,21 +16,19 @@ deleted. Two transports carry that protocol:
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 import os
 import select
 import shutil
 import socket
-import struct
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from google_photos_date_auditor.providers import websocket
 from google_photos_date_auditor.providers.cookies import CookieFormatError, to_netscape
 
 SIGN_IN_URL = "https://photos.google.com/"
@@ -196,6 +194,9 @@ def sign_in_with_browser(
     timeout: float = 60.0,
     transport: str | None = None,
     on_wait: Callable[[], None] = lambda: None,
+    window_env: Mapping[str, str] | None = None,
+    window_flags: Sequence[str] = (),
+    on_start: Callable[[Any], None] = lambda process: None,
 ) -> str:
     """Let the person sign in in a browser window, then return the session as cookies.txt.
 
@@ -212,6 +213,10 @@ def sign_in_with_browser(
         on_wait: Called once if the browser still holds the profile after the started
             process ended (on Windows Chrome may hand the window to another process); the
             function then waits, without a time limit, until the profile is released.
+        window_env: Extra environment for the sign-in window (e.g. a virtual ``DISPLAY``).
+        window_flags: Extra browser flags for the sign-in window only.
+        on_start: Receives the sign-in window's process right after it starts, e.g. so that
+            another thread can end it with ``terminate()`` (a clean browser shutdown).
 
     Returns:
         Netscape cookies.txt content with the ``google.com`` cookies only.
@@ -228,7 +233,10 @@ def sign_in_with_browser(
     profile.chmod(0o700)
     try:
         on_open()
-        window = _start(browser, [*_profile_flags(profile), SIGN_IN_URL])
+        window = _start(
+            browser, [*_profile_flags(profile), *window_flags, SIGN_IN_URL], env=window_env
+        )
+        on_start(window)
         try:
             window.wait()
         finally:
@@ -248,7 +256,12 @@ def sign_in_with_browser(
         ) from None
 
 
-def _start(browser: Path, args: list[str], pipe: tuple[int, int] | None = None) -> Any:
+def _start(
+    browser: Path,
+    args: list[str],
+    pipe: tuple[int, int] | None = None,
+    env: Mapping[str, str] | None = None,
+) -> Any:
     command = [str(browser), *args]
     pass_fds: tuple[int, ...] = ()
     if pipe is not None:
@@ -262,6 +275,7 @@ def _start(browser: Path, args: list[str], pipe: tuple[int, int] | None = None) 
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             pass_fds=pass_fds,
+            env=None if env is None else {**os.environ, **env},
         )
     except OSError as exc:
         raise BrowserLoginError(f"cannot start {browser}: {exc.strerror}") from None
@@ -341,9 +355,6 @@ def _call(out_fd: int, in_fd: int, call_id: int, method: str, deadline: float) -
         if not chunk:
             raise BrowserLoginError(f"the browser exited before answering {method}")
         buffer += chunk
-
-
-_WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
 def _profile_in_use(profile: Path, platform: str | None = None) -> bool:
@@ -426,16 +437,16 @@ class _WebSocket:
             self._sock = socket.create_connection(("127.0.0.1", port), timeout=self._remaining())
         except OSError:
             raise BrowserLoginError("cannot connect to the browser's DevTools port") from None
-        key = base64.b64encode(os.urandom(16))
+        key = websocket.new_key()
         self._sock.sendall(
             f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
-            f"Connection: Upgrade\r\nSec-WebSocket-Key: {key.decode()}\r\n"
+            f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
             "Sec-WebSocket-Version: 13\r\n\r\n".encode()
         )
         response = b""
         while b"\r\n\r\n" not in response:
             response += self._recv(1)
-        expected = base64.b64encode(hashlib.sha1(key + _WS_GUID).digest())  # noqa: S324 - fixed by RFC 6455
+        expected = websocket.accept_key(key).encode()
         status, *headers = response.split(b"\r\n")
         accepted = any(
             h.lower().startswith(b"sec-websocket-accept:")
@@ -478,45 +489,26 @@ class _WebSocket:
             data += chunk
         return data
 
-    def _send(self, text: str) -> None:
-        payload = text.encode()
-        size = len(payload)
-        if size < 126:
-            header = struct.pack("!BB", 0x81, 0x80 | size)
-        elif size < 1 << 16:
-            header = struct.pack("!BBH", 0x81, 0x80 | 126, size)
-        else:
-            header = struct.pack("!BBQ", 0x81, 0x80 | 127, size)
-        mask = os.urandom(4)
-        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-        self._sock.sendall(header + mask + masked)
-
     def _message(self) -> bytes:
         """Next complete text message; control frames other than close are skipped."""
         parts: list[bytes] = []
         while True:
-            first, second = self._recv(2)
-            size = second & 0x7F
-            if size == 126:
-                size = struct.unpack("!H", self._recv(2))[0]
-            elif size == 127:
-                size = struct.unpack("!Q", self._recv(8))[0]
-            mask = self._recv(4) if second & 0x80 else b""
-            payload = self._recv(size) if size else b""
-            if mask:
-                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-            opcode = first & 0x0F
-            if opcode == 0x8:
+            try:
+                final, opcode, payload = websocket.read_frame(self._recv)
+            except websocket.FrameError:
+                raise BrowserLoginError("the browser sent an invalid DevTools message") from None
+            if opcode == websocket.OP_CLOSE:
                 raise BrowserLoginError(f"the browser exited before answering {self._method}")
-            if opcode in (0x0, 0x1, 0x2):
+            if opcode in (websocket.OP_CONTINUATION, websocket.OP_TEXT, websocket.OP_BINARY):
                 parts.append(payload)
-                if first & 0x80:
+                if final:
                     return b"".join(parts)
 
     def call(self, call_id: int, method: str, deadline: float) -> dict[str, Any]:
         """Send one DevTools command and return its result (events are skipped)."""
         self._deadline, self._method = deadline, method
-        self._send(json.dumps({"id": call_id, "method": method}))
+        message = json.dumps({"id": call_id, "method": method}).encode()
+        self._sock.sendall(websocket.encode_frame(message, websocket.OP_TEXT, mask=True))
         while True:
             message = json.loads(self._message())
             if message.get("id") == call_id:

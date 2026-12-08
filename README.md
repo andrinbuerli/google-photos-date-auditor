@@ -96,11 +96,18 @@ from google_photos_date_auditor.parsers import RegexParser, default_registry
 from google_photos_date_auditor.models import Confidence, Precision, TimeBasis
 
 registry = default_registry()
-registry.register(RegexParser(
-    "gopro", r"GOPR_(?P<year>\d{4})(?P<month>\d{2})(?P<day>\d{2})_(?P<hour>\d{2})(?P<minute>\d{2})(?P<second>\d{2})(?:\.\w+)?",
-    precision=Precision.SECOND, basis=TimeBasis.LOCAL, confidence=Confidence.MEDIUM,
-    timezone_note="local camera clock", description="GoPro filename",
-), first=True)
+registry.register(
+    RegexParser(
+        "gopro",
+        r"GOPR_(?P<year>\d{4})(?P<month>\d{2})(?P<day>\d{2})_(?P<hour>\d{2})(?P<minute>\d{2})(?P<second>\d{2})(?:\.\w+)?",
+        precision=Precision.SECOND,
+        basis=TimeBasis.LOCAL,
+        confidence=Confidence.MEDIUM,
+        timezone_note="local camera clock",
+        description="GoPro filename",
+    ),
+    first=True,
+)
 ```
 
 Each parse result carries the timestamp, its precision, the timezone assumption, the convention

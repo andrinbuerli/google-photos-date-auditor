@@ -378,6 +378,25 @@ class AuthStore:
         os.replace(temporary, self.cookies_path)
         return self.cookies_path
 
+    def stage_cookies(self, content: str) -> Path:
+        """Write cookie file content to a private staging file inside the store.
+
+        The caller verifies the staged file, passes it to :meth:`save_cookies` and deletes it.
+        Writing it inside the store keeps the secret in the owner-only directory.
+
+        Returns:
+            Path of the staging file (mode 0600 where supported).
+
+        Raises:
+            OSError: If the file cannot be written.
+        """
+        self._ensure_directory()
+        staged = self.directory / "cookies.staged.txt"
+        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        return staged
+
     def bind_account(self, account: str, account_index: int) -> None:
         """Record which account the stored session was verified for."""
         self._ensure_directory()
@@ -395,7 +414,7 @@ class AuthStore:
         if not self.cookies_path.is_file() or not self.account_path.is_file():
             raise AuthenticationError(
                 f"not authenticated (nothing in {self.directory}); run "
-                "'google-photos-date-auditor auth' in the folder containing cookies.txt"
+                "'google-photos-date-auditor auth'"
             )
         try:
             data = json.loads(self.account_path.read_text(encoding="utf-8"))

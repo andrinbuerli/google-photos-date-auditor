@@ -53,6 +53,7 @@ from google_photos_date_auditor.providers.base import (
     ResilientProvider,
     RetryPolicy,
 )
+from google_photos_date_auditor.providers.cookies import CookieFormatError, read_paste, to_netscape
 from google_photos_date_auditor.providers.google_photos import AuthStore, GooglePhotosProvider
 from google_photos_date_auditor.providers.mock import MockPhotosProvider
 from google_photos_date_auditor.reporting import (
@@ -407,16 +408,50 @@ def _local_midnight(day: date, config: AppConfig) -> int:
 # --- commands -------------------------------------------------------------------------------------
 
 
+DEFAULT_COOKIES = Path("cookies.txt")
+
+PASTE_INSTRUCTIONS = """\
+No cookies.txt here, so paste the cookies of a signed-in photos.google.com tab instead.
+On any computer, open photos.google.com (signed in), press F12, open the Network tab, reload,
+click the first request, and copy the value of the "cookie" request header.
+A cookies.txt or a JSON cookie export can be pasted too.
+
+Paste now, then press Enter on an empty line (input is hidden; Ctrl+C cancels):"""
+
+
+def _read_pasted_cookies() -> str:
+    """Read cookies pasted into the terminal and convert them to a Netscape cookies file.
+
+    Raises:
+        ConfigError: If nothing usable was pasted. The message never contains cookie values.
+    """
+    interactive = sys.stdin.isatty()
+    if interactive:
+        typer.echo(PASTE_INSTRUCTIONS, err=True)
+    text = read_paste(sys.stdin)
+    if interactive:
+        typer.echo(f"Received {len(text.strip())} characters.", err=True)
+    try:
+        return to_netscape(text)
+    except CookieFormatError as exc:
+        raise ConfigError(
+            f"{exc}. Paste the cookies when asked, or pass --cookies PATH to a cookies.txt"
+        ) from None
+
+
 @app.command()
 def auth(
     ctx: typer.Context,
     cookies: Annotated[
-        Path,
+        Path | None,
         typer.Option(
             "--cookies",
-            help="Netscape cookies.txt exported from a signed-in photos.google.com session.",
+            help=(
+                "Netscape cookies.txt exported from a signed-in photos.google.com session "
+                "(default: ./cookies.txt; without it, the cookies are read from the terminal)."
+            ),
         ),
-    ] = Path("cookies.txt"),
+    ] = None,
     account_index: Annotated[
         int,
         typer.Option(
@@ -458,18 +493,25 @@ def auth(
             removed = store.clear()
             typer.echo("Stored session deleted." if removed else "No stored session found.")
             return 0
-        if not cookies.is_file():
-            raise ConfigError(
-                f"no cookies file at {cookies}; export one from photos.google.com, save it as "
-                "cookies.txt in this folder, or pass --cookies PATH"
-            )
-        account = runtime.auth_verifier(cookies, account_index, expect_account, config)
-        store.save_cookies(cookies)
-        store.bind_account(account, account_index)
+        if cookies is not None and not cookies.is_file():
+            raise ConfigError(f"no cookies file at {cookies}")
+        source = cookies or DEFAULT_COOKIES
+        staged = None
+        if not source.is_file():
+            staged = store.stage_cookies(_read_pasted_cookies())
+            source = staged
+        try:
+            account = runtime.auth_verifier(source, account_index, expect_account, config)
+            store.save_cookies(source)
+            store.bind_account(account, account_index)
+        finally:
+            if staged is not None:
+                staged.unlink(missing_ok=True)
         typer.echo(f"Authenticated as {account}. Session stored in {store.directory}.")
-        typer.echo(
-            "You may now delete the exported cookies file; the stored copy is private to you."
-        )
+        if staged is None:
+            typer.echo(
+                "You may now delete the exported cookies file; the stored copy is private to you."
+            )
         return 0
 
     _guard(body)

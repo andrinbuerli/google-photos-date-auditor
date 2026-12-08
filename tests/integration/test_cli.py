@@ -2,6 +2,7 @@
 
 import csv
 import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -343,12 +344,80 @@ def test_auth_defaults_to_cookies_txt_in_current_directory(tmp_path: Path, monke
     assert (tmp_path / "auth" / "cookies.txt").exists()
 
 
-def test_auth_without_cookies_file_explains(tmp_path: Path, monkeypatch) -> None:
+def test_auth_without_cookies_file_and_nothing_pasted_explains(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     result = invoke(Runtime(progress=False), "auth", "--auth-dir", str(tmp_path / "auth"))
     assert result.exit_code == 2
-    assert "cookies.txt" in result.output
+    assert "nothing was pasted" in result.output
     assert "--cookies" in result.output
+
+
+def test_auth_with_explicit_missing_cookies_file_does_not_read_stdin(tmp_path: Path) -> None:
+    result = CliRunner().invoke(
+        app,
+        ["auth", "--cookies", str(tmp_path / "nope.txt"), "--auth-dir", str(tmp_path / "a")],
+        obj=Runtime(progress=False),
+        input="SID=x\n",
+    )
+    assert result.exit_code == 2
+    assert "no cookies file" in result.output
+
+
+PASTED = "SID=paste-secret; HSID=h; NID=n"
+
+
+def test_auth_reads_pasted_cookie_header_without_any_file(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    seen = []
+
+    def verifier(path, index, expected, config):
+        seen.append(path.read_text())
+        assert path.stat().st_mode & 0o777 == 0o600 or os.name == "nt"
+        return "me@example.com"
+
+    auth_dir = tmp_path / "auth"
+    result = CliRunner().invoke(
+        app,
+        ["auth", "--auth-dir", str(auth_dir), "--expect-account", "me@example.com"],
+        obj=Runtime(auth_verifier=verifier, now=lambda: NOW, progress=False),
+        input=PASTED + "\n",
+    )
+    assert result.exit_code == 0, result.output
+    assert "paste-secret" not in result.output
+    assert "Authenticated as me@example.com" in result.output
+    assert "paste-secret" in seen[0] and seen[0].startswith("# Netscape HTTP Cookie File")
+    assert (auth_dir / "cookies.txt").read_text() == seen[0]
+    assert sorted(p.name for p in auth_dir.iterdir()) == ["account.json", "cookies.txt"]
+
+
+def test_auth_paste_rejected_by_verifier_leaves_nothing_behind(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    def verifier(path, index, expected, config):
+        raise AuthenticationError("cookies expired")
+
+    auth_dir = tmp_path / "auth"
+    result = CliRunner().invoke(
+        app,
+        ["auth", "--auth-dir", str(auth_dir)],
+        obj=Runtime(auth_verifier=verifier, progress=False),
+        input=PASTED + "\n",
+    )
+    assert result.exit_code == 3
+    assert not auth_dir.exists() or list(auth_dir.iterdir()) == []
+
+
+def test_auth_paste_in_unknown_format_is_a_usage_error(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(
+        app,
+        ["auth", "--auth-dir", str(tmp_path / "auth")],
+        obj=Runtime(progress=False),
+        input="NID=only-tracking\n",
+    )
+    assert result.exit_code == 2
+    assert "sign-in cookie" in result.output
+    assert "only-tracking" not in result.output
 
 
 def test_mock_provider_from_config(tmp_path: Path) -> None:

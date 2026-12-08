@@ -48,7 +48,7 @@ The first start signs you in to Google Photos. No Google account handy? `just de
 
 <p align="center"><img src="docs/images/stats.svg" alt="stats: a histogram of how much earlier or later Google's dates are than the filenames, and a table by filename prefix" width="100%"></p>
 
-<sup>Real output from the offline demo (mock library); regenerate with `just readme-screenshots`.</sup>
+<sup>Real output from the offline demo: the mock library plus ~500 generated photos; regenerate with `just readme-screenshots`.</sup>
 
 ## Install
 

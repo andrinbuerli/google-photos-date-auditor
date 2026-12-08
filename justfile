@@ -71,3 +71,7 @@ install:
 # Merge the latest Copier template changes into this project (needs a clean git tree)
 update-template:
     uvx copier update
+
+# Regenerate the README's terminal screenshots (docs/images/*.svg) from the offline demo
+readme-screenshots:
+    uv run python scripts/readme_screenshots.py

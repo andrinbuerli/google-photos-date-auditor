@@ -42,60 +42,13 @@ The first start signs you in to Google Photos. No Google account handy? `just de
 
 `review` pages through every mismatch with the proposed fix, like `git log`:
 
-```text
-$ google-photos-date-auditor review
-8 of 8 mismatches from the last audit, newest first
-
-photo IMG-20261125-WA0001.jpg (DATE_MISMATCH)
-Google:    2026-11-26 18:30:00 +01:00
-Filename:  2026-11-25  (whatsapp, medium confidence)
-Off by:    Google is 1d 0h 00m 00s later than the filename
-Fix:       2026-11-25 18:30:00 +01:00  will be applied by 'fix'
-Link:      https://photos.google.com/photo/AF1Qip-whatsapp
-
-photo PXL_20261126_080000000.jpg (TIME_MISMATCH)
-Google:    2026-11-26 12:00:00 +01:00
-Filename:  2026-11-26 08:00:00 +00:00  (google_pixel, high confidence)
-Read as:   UTC (Google Pixel camera convention)
-Off by:    Google is 3h 00m 00s later than the filename
-Fix:       2026-11-26 09:00:00 +01:00  will be applied by 'fix'
-Link:      https://photos.google.com/photo/AF1Qip-time-off
-```
+<p align="center"><img src="docs/images/review.svg" alt="review: one entry per photo with Google's date, the filename's date, how far off it is and the proposed fix" width="100%"></p>
 
 `stats` shows how far off the dates are, and which camera or app is to blame:
 
-```text
-$ google-photos-date-auditor stats
-Off by: Google time minus filename time, 7 of 8 mismatches (last audit)
+<p align="center"><img src="docs/images/stats.svg" alt="stats: a histogram of how much earlier or later Google's dates are than the filenames, and a table by filename prefix" width="100%"></p>
 
-     3
-    ███
-    ███
-    ███                                           2
-    ███                                          ▅▅▅
-    ███                                          ███
- 1  ███                                          ███      1
-▃▃▃ ███                                          ███     ▃▃▃
-███ ███                                          ███     ███
-███ ███                                          ███     ███
-███ ███                                          ███     ███
-────────────────────────────────┼────────────────────────────
-1-4w    12h-1d  1-3h    1-10m    <1m     10m-1h  3-12h   1-7d
-    1-7d    3-12h   10m-1h  <1m      1-10m   1-3h    12h-1d
-               ◀ Google earlier  Google later ▶
-
-Min: 3h   Median: 1d   Max: 1w
-Whole hours under a day: 1 of 7 (often a time zone or camera clock set wrong)
-
-By filename prefix (see 'review --prefix NAME'):
-Prefix      Mismatches  Earlier  Later  Not comparable      Min   Median      Max  Whole h
-IMG                  5        3      1               1       1d       1d       1w        0
-PXL                  1        0      1               0       3h       3h       3h        1
-Screenshot           1        0      1               0  10h 45m  10h 45m  10h 45m        0
-export               1        1      0               0       2d       2d       2d        0
-```
-
-<sup>Output from `just demo` (mock library), lightly trimmed.</sup>
+<sup>Real output from the offline demo (mock library); regenerate with `just readme-screenshots`.</sup>
 
 ## Install
 
@@ -299,6 +252,7 @@ just setup       # install dependencies
 just check       # lint, type check, tests
 just cov         # tests with coverage (min. 90%)
 just live-test   # opt-in, read-only tests against your real library
+just readme-screenshots  # regenerate docs/images/*.svg from the demo
 ```
 
 Tests run offline against a mock provider. To add a backend, implement `PhotosProvider` in

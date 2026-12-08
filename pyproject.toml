@@ -33,6 +33,7 @@ dev = [
     "pyright",
     "pytest",
     "pytest-cov>=7.1.0",
+    "rich>=15.0.0",
     "ruff",
     "types-requests>=2.33.0.20261030",
 ]

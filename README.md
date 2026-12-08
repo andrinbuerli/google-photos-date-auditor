@@ -43,6 +43,31 @@ the stored copy.
 The session is bound to that account. Later runs refuse to continue if the session belongs to a
 different account. `auth --logout` deletes the stored cookies.
 
+### On a headless machine (server, NAS, SSH-only)
+
+Only exporting the cookies needs a browser. Do that on any computer, then copy the file over:
+
+```bash
+scp cookies.txt server:~/        # on the computer with the browser
+ssh server
+google-photos-date-auditor auth --expect-account you@gmail.com   # in the folder with cookies.txt
+rm cookies.txt
+```
+
+Google may sign out a session it sees from a new IP address. If `auth` or a later run fails with
+exit code 3, export fresh cookies and run `auth` again.
+
+Long scans keep running after you log out if you start them in `tmux` or `screen`, or like this:
+
+```bash
+nohup google-photos-date-auditor scan > scan.log 2>&1 &
+tail -f scan.log
+```
+
+When output is not a terminal, progress is written as one plain line every 30 seconds instead of
+animated bars. `kill`, systemd stops and dropped SSH sessions (SIGTERM, SIGHUP) stop the tool
+cleanly, like Ctrl+C: writes in progress finish and are journaled, and `scan --resume` continues.
+
 ## Usage
 
 ```bash

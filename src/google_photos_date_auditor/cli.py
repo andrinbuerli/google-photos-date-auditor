@@ -6,6 +6,7 @@ Every command is DRY RUN unless ``--hot`` is passed, and says so prominently on 
 from __future__ import annotations
 
 import logging
+import signal
 import sys
 import time
 from collections.abc import Callable
@@ -918,6 +919,24 @@ def rollback(
     _guard(body)
 
 
+def install_signal_handlers() -> None:
+    """Treat SIGTERM and SIGHUP like Ctrl+C.
+
+    On headless machines runs usually end by ``kill``, systemd or a dropped SSH session rather than
+    Ctrl+C. Raising :class:`KeyboardInterrupt` reuses the graceful path: in-flight writes finish
+    and are journaled, progress is saved, and the exit code is 130.
+    """
+
+    def interrupt(signum: int, frame: object) -> None:
+        raise KeyboardInterrupt(f"received signal {signum}")
+
+    for name in ("SIGTERM", "SIGHUP"):
+        signum = getattr(signal, name, None)  # SIGHUP does not exist on Windows
+        if signum is not None:
+            signal.signal(signum, interrupt)
+
+
 def main() -> None:
     """Console-script entry point."""
+    install_signal_handlers()
     app()

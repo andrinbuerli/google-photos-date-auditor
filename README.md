@@ -10,7 +10,7 @@ Capture dates go wrong more often than you'd think:
 - **WhatsApp strips the metadata** from every photo it sends. When those photos are backed up,
   or a chat backup is restored on a new phone, Google Photos often dates them by when the file
   was saved, so years of chat photos pile up on the day you restored the backup.
-  `audit --include-whatsapp` puts them back on the day in their filename.
+  `audit` then `fix` puts them back on the day in their filename.
 - **Camera clocks drift** or are never set to the right time zone.
 - **Apps and exports drop EXIF**, and Google falls back to the upload date.
 
@@ -188,7 +188,6 @@ Main `scan` options (`--help` on any command lists all):
 | `--tolerance-seconds S` | 2 | Largest difference that still matches |
 | `--from-date`, `--to-date` | | Limit to these local dates (`YYYY-MM-DD`) |
 | `--include-uncertain` | off | Also apply low-confidence corrections |
-| `--include-whatsapp` | off | Also apply WhatsApp corrections |
 | `--resume`, `--offline` | off | Continue a scan / reprocess the cache without network |
 
 `review` and `stats` filter with `--show fixes|eligible|blocked`, `--category NAME` and
@@ -207,7 +206,7 @@ error, `130` interrupted (progress is saved).
 | `PXL_20261128_142341214.jpg` | UTC, to the millisecond | high |
 | `IMG_20261128_142341.jpg`, `Screenshot_20261128_142341.png` | local time | high |
 | `DSC_20261128_142341.jpg`, `20261128_142341.jpg`, `2026-11-28 14.23.41.jpg` | local time | medium |
-| `IMG-20261129-WA0015.jpg` (WhatsApp) | date only | medium, needs `--include-whatsapp` |
+| `IMG-20261129-WA0015.jpg` (WhatsApp) | date only | medium (see below) |
 | `anything_20261128_142341.jpg` | local time | low, needs `--include-uncertain` |
 
 Suffixes like `(1)`, `_1`, `~2`, `-edited`, `.PORTRAIT` and `.MP` are handled. Ambiguous names
@@ -220,8 +219,12 @@ a convention, register a parser in `parsers/registry.py`.
 - **Local-time names** match if they agree with the photo's stored offset or with `--timezone`.
   A fix is only proposed when those offsets agree; otherwise the photo is `AMBIGUOUS_TIMEZONE`.
   Times that are skipped or repeated by a DST change are flagged, never guessed.
-- **WhatsApp names** compare the date only and keep the existing time of day. They may be the
-  date received rather than taken, so a Google date earlier than the name is low confidence.
+- **WhatsApp names** carry the date the photo was received, not taken, so only the date is
+  compared and the existing time of day is kept. A photo can't be received before it was taken:
+  - Google's date is **later** than the name (a restored backup): Google is certainly wrong,
+    and the fix is applied by default.
+  - Google's date is **earlier**: it may be the real capture date, so the fix is low confidence
+    and only applied with `--include-uncertain`.
 
 Every image gets a category: `MATCH`, `DATE_MISMATCH`, `TIME_MISMATCH`,
 `DATE_AND_TIME_MISMATCH`, `UNRECOGNIZED_FILENAME`, `INVALID_FILENAME_DATE`, `MISSING_METADATA`,

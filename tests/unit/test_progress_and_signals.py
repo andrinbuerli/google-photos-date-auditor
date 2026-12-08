@@ -46,9 +46,11 @@ def test_terminal_progress_uses_bars() -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
-@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
-def test_termination_signals_stop_gracefully(signum: int) -> None:
-    previous = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP"])
+def test_termination_signals_stop_gracefully(name: str) -> None:
+    # Looked up by name: Windows has no SIGHUP, and this module must still import there.
+    signum, hangup = signal.Signals[name], signal.Signals["SIGHUP"]
+    previous = {s: signal.getsignal(s) for s in (signal.SIGTERM, hangup)}
     try:
         install_signal_handlers()
         with pytest.raises(KeyboardInterrupt):

@@ -630,8 +630,8 @@ def test_stats_plots_the_last_audit_offline(runtime, mock, tmp_path: Path) -> No
     offline = Runtime(provider_factory=no_network, now=lambda: NOW, progress=False)
     result = invoke(offline, "stats", "--output-dir", str(tmp_path))
     assert result.exit_code == 0, result.output
-    assert "Off by (Google time minus filename time)" in result.output
-    assert "│" in result.output or "|" in result.output
+    assert "Off by: Google time minus filename time" in result.output
+    assert ("─" in result.output and "█" in result.output) or "#" in result.output
     eligible = invoke(offline, "stats", "--output-dir", str(tmp_path), "--show", "eligible")
     assert eligible.exit_code == 0, eligible.output
     assert invoke(offline, "stats", "--output-dir", str(tmp_path / "none")).exit_code == 2

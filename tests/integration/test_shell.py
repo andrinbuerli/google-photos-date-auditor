@@ -220,5 +220,5 @@ def test_review_in_the_shell(mock, config_home) -> None:
     result = run(make_runtime(mock), ["help", "audit", "review --show fixes", "stats", "quit"])
     assert result.exit_code == 0, result.output
     assert "  review" in result.output and "  stats" in result.output
-    assert "Off by (Google time minus filename time)" in result.output
+    assert "Off by: Google time minus filename time" in result.output
     assert "mismatches from the last audit" in result.output

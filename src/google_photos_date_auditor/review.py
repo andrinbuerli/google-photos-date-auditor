@@ -303,8 +303,23 @@ BUCKETS = (
     (365 * 86400, "1–12 mo"),
     (float("inf"), "> 1 yr"),
 )
-_EIGHTHS = " ▏▎▍▌▋▊▉"
-_ASCII = str.maketrans({"–": "-", "│": "|"})
+#: Short bucket names for the x axis.
+_SHORT = {
+    "< 1 min": "<1m",
+    "1–10 min": "1-10m",
+    "10 min–1 h": "10m-1h",
+    "1–3 h": "1-3h",
+    "3–12 h": "3-12h",
+    "12 h–1 d": "12h-1d",
+    "1–7 d": "1-7d",
+    "1–4 wk": "1-4w",
+    "1–12 mo": "1-12mo",
+    "> 1 yr": ">1y",
+}
+_UP_EIGHTHS = " ▁▂▃▄▅▆▇"
+_ASCII = str.maketrans({"–": "-", "│": "|", "─": "-", "┼": "+", "◀": "<", "▶": ">"})
+#: Rows of the chart's plot area.
+CHART_HEIGHT = 10
 
 
 def bucket_counts(items: Iterable[ReviewItem]) -> list[tuple[tuple[str, str], int]]:
@@ -329,11 +344,95 @@ def bucket_counts(items: Iterable[ReviewItem]) -> list[tuple[tuple[str, str], in
     return [(key, counts.get(key, 0)) for key in axis[used[0] : used[-1] + 1]]
 
 
-def _bar(value: float, unicode: bool) -> str:
-    whole, part = int(value), int((value - int(value)) * 8)
-    if not unicode:
-        return "#" * (whole + (1 if part >= 4 else 0))
-    return "█" * whole + (_EIGHTHS[part] if part else "")
+def _compact(count: int) -> str:
+    if count < 1000:
+        return str(count)
+    return f"{count / 1000:.1f}k" if count < 10_000 else f"{count // 1000}k"
+
+
+Cell = str | tuple[str, str]
+
+
+def _column_chart(
+    rows: list[tuple[tuple[str, str], int]], *, width: int, color: bool, unicode: bool
+) -> list[str]:
+    """Vertical bars over a horizontal axis: Google earlier on the left, later on the right."""
+    labels = [_SHORT[label] for (_, label), _ in rows]
+    counts = [count for _, count in rows]
+    sides = [side for (side, _), _ in rows]
+    columns = len(rows)
+    split = sides.count("earlier")  # earlier buckets come first
+    divider = 1 if 0 < split < columns else 0
+    label_width = max(len(label) for label in labels)
+    col_width = min(label_width + 1, max(3, (width - divider) // columns))
+    label_rows = -(-(label_width + 1) // col_width)  # staggered when columns are narrow
+    bar_width = col_width - 1
+    plot_width = columns * col_width + divider
+    divider_x = split * col_width
+
+    def x_of(index: int) -> int:
+        return index * col_width + (divider if index >= split else 0)
+
+    grid: list[list[Cell]] = [[" "] * plot_width for _ in range(CHART_HEIGHT + 1)]
+    peak = max(counts)
+    for index, count in enumerate(counts):
+        if not count:
+            continue
+        colour = typer.colors.CYAN if sides[index] == "earlier" else typer.colors.MAGENTA
+        if unicode:
+            eighths = max(1, round(count / peak * CHART_HEIGHT * 8))
+            full, part = divmod(eighths, 8)
+        else:
+            full, part = max(1, round(count / peak * CHART_HEIGHT)), 0
+        x = x_of(index)
+        for level in range(full):
+            for dx in range(bar_width):
+                grid[level][x + dx] = ("█" if unicode else "#", colour)
+        if part:
+            for dx in range(bar_width):
+                grid[full][x + dx] = (_UP_EIGHTHS[part], colour)
+        top = full + (1 if part else 0)
+        text = _compact(count)
+        start = x + max(0, (bar_width - len(text)) // 2)
+        for offset, char in enumerate(text):
+            if start + offset < plot_width and grid[top][start + offset] == " ":
+                grid[top][start + offset] = char
+
+    def render(cells: list[Cell]) -> str:
+        out = []
+        for cell in cells:
+            if isinstance(cell, tuple):
+                out.append(typer.style(cell[0], fg=cell[1]) if color else cell[0])
+            else:
+                out.append(cell)
+        return "".join(out).rstrip()
+
+    plot = [render(grid[level]) for level in range(CHART_HEIGHT, -1, -1)]
+    axis = ["─"] * plot_width
+    if divider:
+        axis[divider_x] = "┼"
+    label_lines = [[" "] * plot_width for _ in range(label_rows)]
+    for index, label in enumerate(labels):
+        line = label_lines[index % label_rows]
+        x = x_of(index)
+        for offset, char in enumerate(label):
+            if x + offset < plot_width:
+                line[x + offset] = char
+    left, right = "◀ Google earlier", "Google later ▶"
+    if divider:
+        pad = max(0, len(left) + 1 - divider_x)
+        legend = " " * (divider_x + pad - len(left) - 1) + left + "  " + right
+    else:
+        pad = 0
+        legend = (
+            left + " than the filename" if split else right.replace(" ▶", " than the filename ▶")
+        )
+    shift = " " * pad
+    lines = [shift + line for line in plot]
+    lines.append(shift + "".join(axis))
+    lines += [(shift + "".join(line)).rstrip() for line in label_lines]
+    lines.append(legend)
+    return lines
 
 
 def format_stats(
@@ -350,30 +449,15 @@ def format_stats(
     """
     differences = [i.difference_seconds for i in items if i.difference_seconds is not None]
     header = (
-        f"Off by (Google time minus filename time): {len(differences)} of {total} mismatches "
-        "from the last audit"
+        f"Off by: Google time minus filename time, {len(differences)} of {total} mismatches "
+        "(last audit)"
     )
     lines = [header, ""]
     rows = bucket_counts(items)
     if not rows:
         lines.append("No comparable differences: nothing to plot.")
     else:
-        peak = max(count for _, count in rows)
-        count_width = len(str(peak))
-        label_width = max(len(label) for (_, label), _ in rows)
-        fixed = 8 + label_width + 3 + 2 + count_width + 2 + 4
-        bar_width = max(10, width - fixed)
-        for (side, label), count in rows:
-            bar = _bar(count / peak * bar_width, unicode) if count else ""
-            padding = " " * (bar_width - len(bar))
-            if color and bar:
-                colour = typer.colors.CYAN if side == "earlier" else typer.colors.MAGENTA
-                bar = typer.style(bar, fg=colour)
-            share = f"{count / len(differences):4.0%}" if count else "    "
-            row = (
-                f"{side:<8}{label:>{label_width}} │{bar}{padding}  {count:>{count_width}}  {share}"
-            )
-            lines.append(row.rstrip())
+        lines += _column_chart(rows, width=width, color=color, unicode=unicode)
         lines.append("")
         lines.append("earlier: Google's date is before the filename's; later: after it.")
         magnitudes = [abs(d) for d in differences]

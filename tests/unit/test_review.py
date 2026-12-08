@@ -243,21 +243,52 @@ def test_buckets_split_by_side_and_magnitude() -> None:
     assert ("later", "< 1 min") in rows  # empty buckets inside the range keep the shape
 
 
-def test_stats_chart(tmp_path: Path) -> None:
+def column_height(lines: list[str], label: str, occurrence: int = 0) -> int:
+    """Bar cells above the x axis in the column whose axis label is ``label``."""
+    axis = next(
+        i for i, line in enumerate(lines) if line.strip() and set(line.strip()) <= set("─┼-+")
+    )
+    label_rows = lines[axis + 1 : axis + 4]
+    starts = [
+        (row, m.start())
+        for row, line in enumerate(label_rows)
+        for m in re.finditer(re.escape(label) + r"(?=\s|$)", line)
+    ]
+    starts.sort(key=lambda found: found[1])
+    x = starts[occurrence][1]
+    return sum(1 for line in lines[:axis] if len(line) > x and line[x] in "█▁▂▃▄▅▆▇#")
+
+
+def test_stats_chart_is_a_column_histogram() -> None:
     hour = 3600
     items = [item(d) for d in [-hour] * 6 + [2 * hour] * 3 + [90.0, None]]
-    text = format_stats(items, total=11, width=60, color=False, unicode=True)
+    text = format_stats(items, total=11, width=80, color=False, unicode=True)
     lines = text.splitlines()
-    assert lines[0].startswith("Off by (Google time minus filename time): 10 of 11 mismatches")
-    earlier = next(line for line in lines if "1–3 h" in line and "earlier" in line)
-    later = next(line for line in lines if "1–3 h" in line and "earlier" not in line)
-    assert earlier.count("█") > later.count("█") > 0
-    assert re.search(r"  6 +60%$", earlier)
+    assert lines[0].startswith("Off by: Google time minus filename time, 10 of 11 mismatches")
+    earlier, later = column_height(lines, "1-3h", 0), column_height(lines, "1-3h", 1)
+    assert earlier == 10 and 0 < later < earlier  # the tallest bar fills the chart height
+    assert column_height(lines, "1-10m", 0) == 0 and column_height(lines, "1-10m", 1) >= 1
+    axis = next(line for line in lines if "┼" in line)
+    assert set(axis.strip()) == {"─", "┼"}
+    legend = next(line for line in lines if "◀" in line)
+    assert legend.index("◀ Google earlier") < axis.index("┼") < legend.index("Google later ▶")
+    assert any(re.fullmatch(r"\s*6\s*", line[: axis.index("┼")]) for line in lines)  # count on top
     assert "Not comparable: 1" in text
     assert "Whole hours under a day: 9 of 10" in text and "time zone" in text
     assert "Median: 1h 00m 00s" in text
-    ascii_text = format_stats(items, total=11, width=60, color=False, unicode=False)
-    assert "█" not in ascii_text and "#" in ascii_text
+    assert all(len(line) <= 80 for line in lines)
+
+
+def test_stats_chart_fits_narrow_terminals_and_ascii() -> None:
+    day = 86400
+    spread = [-400 * day, -40 * day, -3 * day, -0.5 * day, -2 * 3600, -1200, -120, -5]
+    items = [item(d) for d in spread + [-d for d in spread]]  # all 20 buckets
+    text = format_stats(items, total=16, width=80, color=False, unicode=False)
+    lines = text.splitlines()
+    assert all(len(line) <= 80 for line in lines)
+    assert "█" not in text and "#" in text and "+" in text
+    for label in (">1y", "1-12mo", "<1m"):
+        assert column_height(lines, label, 0) == column_height(lines, label, 1) > 0
 
 
 def test_stats_without_comparable_differences() -> None:

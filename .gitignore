@@ -42,3 +42,6 @@ token*.json
 htmlcov/
 .pytest_cache/
 .ruff_cache/
+
+# Downloaded installers (e.g. the Chrome .deb for headless sign-in); never commit
+*.deb

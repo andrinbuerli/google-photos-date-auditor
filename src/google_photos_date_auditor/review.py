@@ -226,6 +226,26 @@ def span(seconds: float) -> str:
     return text
 
 
+def short_span(seconds: float) -> str:
+    """A duration without sign in at most its two largest units, e.g. ``1d 3h``, ``10h 45m``.
+
+    Smaller units are dropped, not rounded (``1d 3h 59s`` gives ``1d 3h``); under a minute it
+    is plain seconds, e.g. ``12s`` or ``0.25s``.
+    """
+    rest = abs(seconds)
+    if rest < 60:
+        return f"{rest:g}s"
+    parts = []
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60), ("s", 1)):
+        amount, rest = divmod(rest, size)
+        if amount or parts:
+            parts.append((int(amount), unit))
+    shown = parts[:2]
+    if len(shown) == 2 and shown[1][0] == 0:
+        shown = shown[:1]
+    return " ".join(f"{amount}{unit}" for amount, unit in shown)
+
+
 def _when(value: str) -> str:
     """``2020-01-08T12:00:00.000+01:00`` -> ``2020-01-08 12:00:00 +01:00``; dates unchanged."""
     if "T" not in value:
@@ -469,7 +489,17 @@ def _by_prefix(items: Iterable[ReviewItem]) -> list[tuple[str, list[ReviewItem]]
 
 
 def _prefix_table(groups: list[tuple[str, list[ReviewItem]]]) -> list[str]:
-    header = ("Prefix", "Mismatches", "Earlier", "Later", "Not comparable", "Median", "Whole h")
+    header = (
+        "Prefix",
+        "Mismatches",
+        "Earlier",
+        "Later",
+        "Not comparable",
+        "Min",
+        "Median",
+        "Max",
+        "Whole h",
+    )
     table: list[tuple[str, ...]] = [header]
     for name, members in groups:
         values = [m.difference_seconds for m in members if m.difference_seconds is not None]
@@ -481,7 +511,9 @@ def _prefix_table(groups: list[tuple[str, list[ReviewItem]]]) -> list[str]:
                 str(sum(1 for v in values if v < 0)),
                 str(sum(1 for v in values if v >= 0)),
                 str(len(members) - len(values)),
-                span(statistics.median(magnitudes)) if magnitudes else "-",
+                short_span(min(magnitudes)) if magnitudes else "-",
+                short_span(statistics.median(magnitudes)) if magnitudes else "-",
+                short_span(max(magnitudes)) if magnitudes else "-",
                 str(sum(1 for d in magnitudes if 3600 <= d < 86400 and d % 3600 < 1)),
             )
         )
@@ -489,8 +521,7 @@ def _prefix_table(groups: list[tuple[str, list[ReviewItem]]]) -> list[str]:
     lines = ["By filename prefix (see 'review --prefix NAME'):"]
     for row in table:
         cells = [
-            cell.ljust(widths[i]) if i in (0, 5) else cell.rjust(widths[i])
-            for i, cell in enumerate(row)
+            cell.ljust(widths[i]) if i == 0 else cell.rjust(widths[i]) for i, cell in enumerate(row)
         ]
         lines.append("  ".join(cells).rstrip())
     return lines
@@ -533,7 +564,10 @@ def format_stats(
         lines.append("earlier: Google's date is before the filename's; later: after it.")
         magnitudes = [abs(d) for d in differences]
         whole_hours = sum(1 for d in magnitudes if 3600 <= d < 86400 and d % 3600 < 1)
-        lines.append(f"Median: {span(statistics.median(magnitudes))}")
+        lines.append(
+            f"Min: {span(min(magnitudes))}   Median: {span(statistics.median(magnitudes))}"
+            f"   Max: {span(max(magnitudes))}"
+        )
         if whole_hours:
             lines.append(
                 f"Whole hours under a day: {whole_hours} of {len(differences)} (often a time "

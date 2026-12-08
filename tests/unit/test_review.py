@@ -207,7 +207,12 @@ def test_pipes_and_missing_pagers_get_plain_output(tmp_path: Path, monkeypatch, 
 
 # --- stats ----------------------------------------------------------------------------------------
 
-from google_photos_date_auditor.review import ReviewItem, bucket_counts, format_stats  # noqa: E402
+from google_photos_date_auditor.review import (  # noqa: E402 - stats tests start here
+    ReviewItem,
+    bucket_counts,
+    format_stats,
+    short_span,
+)
 
 
 def item(difference: float | None, category: str = "DATE_MISMATCH") -> ReviewItem:
@@ -275,7 +280,7 @@ def test_stats_chart_is_a_column_histogram() -> None:
     assert any(re.fullmatch(r"\s*6\s*", line[: axis.index("┼")]) for line in lines)  # count on top
     assert "Not comparable: 1" in text
     assert "Whole hours under a day: 9 of 10" in text and "time zone" in text
-    assert "Median: 1h 00m 00s" in text
+    assert "Min: 1m 30s   Median: 1h 00m 00s   Max: 2h 00m 00s" in text  # absolute values
     assert all(len(line) <= 80 for line in lines)
 
 
@@ -334,8 +339,10 @@ def test_prefix_filter_ignores_case(tmp_path: Path) -> None:
 def test_stats_table_splits_by_prefix() -> None:
     hour = 3600
     items = (
-        [named("IMG_1.jpg", -hour)] * 3
-        + [named("PXL_1.jpg", 2 * hour)] * 5
+        [named("IMG_1.jpg", -hour)] * 2
+        + [named("IMG_2.jpg", -3 * 86400.0)]
+        + [named("PXL_1.jpg", 2 * hour)] * 4
+        + [named("PXL_2.jpg", 1800.0)]
         + [named("IMG-1-WA1.jpg", None)]
     )
     text = format_stats(items, total=9, width=80, color=False, unicode=True)
@@ -344,6 +351,11 @@ def test_stats_table_splits_by_prefix() -> None:
     assert list(rows) == ["PXL", "IMG"]  # most mismatches first; IMG_ and IMG- together
     assert rows["PXL"][1:4] == ["5", "0", "5"]  # mismatches, earlier, later
     assert rows["IMG"][1:5] == ["4", "3", "0", "1"]  # 1 not comparable
+    header = table.splitlines()[1].split()
+    assert header[6:10] == ["Min", "Median", "Max", "Whole"]  # after "Not comparable"
+    assert rows["PXL"][5:8] == ["30m", "2h", "2h"]  # min, median, max of |difference|
+    assert rows["IMG"][5:8] == ["1h", "1h", "3d"]
+    assert all(len(line) <= 100 for line in table.splitlines())
     assert "── PXL" not in text  # per-prefix charts only on request
 
 
@@ -364,3 +376,19 @@ def test_stats_by_prefix_heading_counts_one_mismatch_in_the_singular() -> None:
         [named("PXL_1.jpg", 60.0)], total=1, width=80, color=False, unicode=True, by_prefix=True
     )
     assert "── PXL (1 mismatch) ──" in text
+
+
+@pytest.mark.parametrize(
+    ("seconds", "text"),
+    [
+        (0.25, "0.25s"),
+        (12.0, "12s"),
+        (125.0, "2m 5s"),
+        (3600.0, "1h"),
+        (38700.0, "10h 45m"),
+        (86400.0 + 3 * 3600 + 59, "1d 3h"),  # two largest units only
+        (-7 * 86400.0, "7d"),  # no sign
+    ],
+)
+def test_short_span(seconds: float, text: str) -> None:
+    assert short_span(seconds) == text

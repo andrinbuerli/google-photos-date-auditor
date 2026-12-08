@@ -16,7 +16,7 @@ import shutil
 import statistics
 import subprocess
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -283,14 +283,26 @@ def _when(value: str) -> str:
     return f"{text} {offset[:3]}:{offset[3:]}" if offset else text
 
 
-def format_item(item: ReviewItem, *, color: bool) -> str:
-    """One entry: a header line, labelled fields and the indented explanation."""
+# One palette for review and stats: Google earlier than the filename is cyan, later is magenta.
+EARLIER_COLOUR = typer.colors.CYAN
+LATER_COLOUR = typer.colors.MAGENTA
+
+
+def _styler(color: bool) -> Callable[..., str]:
+    """``typer.style`` when ``color`` is true, else the text unchanged (same visible width)."""
 
     def style(text: str, **kwargs: object) -> str:
         return typer.style(text, **kwargs) if color else text  # type: ignore[arg-type]  # typer's own keywords
 
+    return style
+
+
+def format_item(item: ReviewItem, *, color: bool) -> str:
+    """One entry: a header line, labelled fields and the indented explanation."""
+    style = _styler(color)
+
     def field(label: str, value: str) -> str:
-        return f"{label + ':':<{_LABEL_WIDTH}}{value}"
+        return style(f"{label + ':':<{_LABEL_WIDTH}}", dim=True) + value
 
     details = ", ".join(
         part
@@ -308,18 +320,29 @@ def format_item(item: ReviewItem, *, color: bool) -> str:
             fix = f"{proposed}  " + style(f"not applied: {reason}", fg=typer.colors.RED)
         else:
             fix = f"{proposed}  " + style("(not in the change plan)", dim=True)
+    difference = item.difference_seconds
+    if difference is None:
+        off_by = style(human_difference(difference), dim=True)
+    else:
+        off_by = style(
+            human_difference(difference),
+            fg=EARLIER_COLOUR if difference < 0 else LATER_COLOUR,
+        )
     lines = [
-        style(f"photo {item.filename}", fg=typer.colors.YELLOW) + f" ({item.category})",
+        style(f"photo {item.filename}", fg=typer.colors.YELLOW, bold=True)
+        + " ("
+        + style(item.category, bold=True)
+        + ")",
         field("Google", _when(item.google_time)),
         field("Filename", _when(item.filename_time) + (f"  ({details})" if details else "")),
         *([field("Read as", item.timezone_assumption)] if item.timezone_assumption else []),
-        field("Off by", human_difference(item.difference_seconds)),
+        field("Off by", off_by),
         field("Fix", fix),
     ]
     if item.url:
-        lines.append(field("Link", item.url))
+        lines.append(field("Link", style(item.url, fg=typer.colors.BLUE, underline=True)))
     if item.explanation:
-        lines += ["", f"    {item.explanation}"]
+        lines += ["", style(f"    {item.explanation}", dim=True)]
     return "\n".join(lines)
 
 
@@ -445,7 +468,7 @@ def _column_chart(
     for index, count in enumerate(counts):
         if not count:
             continue
-        colour = typer.colors.CYAN if sides[index] == "earlier" else typer.colors.MAGENTA
+        colour = EARLIER_COLOUR if sides[index] == "earlier" else LATER_COLOUR
         if unicode:
             eighths = max(1, round(count / peak * height * 8))
             full, part = divmod(eighths, 8)
@@ -485,14 +508,22 @@ def _column_chart(
         for offset, char in enumerate(label):
             if x + offset < plot_width:
                 line[x + offset] = char
+    style = _styler(color)
     left, right = "◀ Google earlier", "Google later ▶"
     if divider:
         pad = max(0, len(left) + 1 - divider_x)
-        legend = " " * (divider_x + pad - len(left) - 1) + left + "  " + right
+        legend = (
+            " " * (divider_x + pad - len(left) - 1)
+            + style(left, fg=EARLIER_COLOUR)
+            + "  "
+            + style(right, fg=LATER_COLOUR)
+        )
     else:
         pad = 0
         legend = (
-            left + " than the filename" if split else right.replace(" ▶", " than the filename ▶")
+            style(left + " than the filename", fg=EARLIER_COLOUR)
+            if split
+            else style(right.replace(" ▶", " than the filename ▶"), fg=LATER_COLOUR)
         )
     shift = " " * pad
     lines = [shift + line for line in plot]
@@ -510,7 +541,7 @@ def _by_prefix(items: Iterable[ReviewItem]) -> list[tuple[str, list[ReviewItem]]
     return sorted(groups.items(), key=lambda group: (-len(group[1]), group[0]))
 
 
-def _prefix_table(groups: list[tuple[str, list[ReviewItem]]]) -> list[str]:
+def _prefix_table(groups: list[tuple[str, list[ReviewItem]]], *, color: bool) -> list[str]:
     header = (
         "Prefix",
         "Mismatches",
@@ -540,12 +571,22 @@ def _prefix_table(groups: list[tuple[str, list[ReviewItem]]]) -> list[str]:
             )
         )
     widths = [max(len(row[i]) for row in table) for i in range(len(header))]
-    lines = ["By filename prefix (see 'review --prefix NAME'):"]
-    for row in table:
+    style = _styler(color)
+    lines = [style("By filename prefix", bold=True) + " (see 'review --prefix NAME'):"]
+    for number, row in enumerate(table):
         cells = [
             cell.ljust(widths[i]) if i == 0 else cell.rjust(widths[i]) for i, cell in enumerate(row)
         ]
-        lines.append("  ".join(cells).rstrip())
+        line = "  ".join(cells).rstrip()
+        if number == 0:
+            lines.append(style(line, bold=True))
+            continue
+        cells[-1] = cells[-1].rstrip()
+        cells[0] = style(cells[0], fg=typer.colors.YELLOW)
+        for column, colour in ((2, EARLIER_COLOUR), (3, LATER_COLOUR)):
+            if row[column] != "0":
+                cells[column] = style(cells[column], fg=colour)
+        lines.append("  ".join(cells))
     return lines
 
 
@@ -565,7 +606,7 @@ def format_stats(
         items: Mismatches to plot.
         total: Number of mismatches in the audit (for the header).
         width: Line width to fit, in characters.
-        color: Whether to colour the bars.
+        color: Whether to add ANSI colours (earlier cyan, later magenta); the layout is the same.
         unicode: Whether block and box characters may be used; else plain ASCII.
         by_prefix: Also draw a smaller chart for each filename prefix.
         top_prefixes: Prefixes charted separately with ``by_prefix``, most mismatches first;
@@ -576,20 +617,26 @@ def format_stats(
         f"Off by: Google time minus filename time, {len(differences)} of {total} mismatches "
         "(last audit)"
     )
-    lines = [header, ""]
+    style = _styler(color)
+    lines = [style(header, bold=True), ""]
     rows = bucket_counts(items)
     if not rows:
         lines.append("No comparable differences: nothing to plot.")
     else:
         lines += _column_chart(rows, width=width, color=color, unicode=unicode)
         lines.append("")
-        lines.append("earlier: Google's date is before the filename's; later: after it.")
+        lines.append(
+            style("earlier", fg=EARLIER_COLOUR)
+            + ": Google's date is before the filename's; "
+            + style("later", fg=LATER_COLOUR)
+            + ": after it."
+        )
         magnitudes = [abs(d) for d in differences]
         whole_hours = sum(1 for d in magnitudes if 3600 <= d < 86400 and d % 3600 < 1)
         lines.append(
-            f"Min: {short_span(min(magnitudes), units=3)}"
-            f"   Median: {short_span(statistics.median(magnitudes), units=3)}"
-            f"   Max: {short_span(max(magnitudes), units=3)}"
+            f"Min: {style(short_span(min(magnitudes), units=3), bold=True)}"
+            f"   Median: {style(short_span(statistics.median(magnitudes), units=3), bold=True)}"
+            f"   Max: {style(short_span(max(magnitudes), units=3), bold=True)}"
         )
         if whole_hours:
             lines.append(
@@ -601,7 +648,7 @@ def format_stats(
         lines.append(f"Not comparable: {not_comparable} (e.g. a time-zone gap; see 'review')")
     groups = _by_prefix(items)
     if groups:
-        lines += ["", *_prefix_table(groups)]
+        lines += ["", *_prefix_table(groups, color=color)]
     if by_prefix and groups:
         charted = groups[:top_prefixes]
         rest = [item for _, members in groups[top_prefixes:] for item in members]
@@ -610,7 +657,10 @@ def format_stats(
         for name, members in charted:
             lines += [
                 "",
-                f"── {name} ({len(members)} mismatch{'' if len(members) == 1 else 'es'}) ──",
+                style(
+                    f"── {name} ({len(members)} mismatch{'' if len(members) == 1 else 'es'}) ──",
+                    bold=True,
+                ),
             ]
             rows = bucket_counts(members)
             if rows:

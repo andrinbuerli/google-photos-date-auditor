@@ -410,3 +410,52 @@ def test_short_span_shows_more_units_on_request() -> None:
 def test_short_span_rejects_fewer_than_one_unit() -> None:
     with pytest.raises(ValueError, match="at least 1"):
         short_span(60.0, units=0)
+
+
+# --- colour -----------------------------------------------------------------------------------
+
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+CYAN, MAGENTA = "\x1b[36m", "\x1b[35m"
+
+
+def test_review_colour_never_changes_the_layout(tmp_path: Path) -> None:
+    items = select(load_review(write_audit(tmp_path)))
+    plain = format_review(items, total=3, color=False)
+    assert ANSI.sub("", format_review(items, total=3, color=True)) == plain
+
+
+def test_review_colours_off_by_like_stats_and_dims_the_explanation(tmp_path: Path) -> None:
+    text = format_review(select(load_review(write_audit(tmp_path))), total=3, color=True)
+    assert f"{MAGENTA}Google is 7d 0h 00m 00s later than the filename" in text
+    assert f"{CYAN}Google is 1d 0h 00m 00s earlier than the filename" in text
+    assert "\x1b[2m    Google's date is 7 days after the filename's" in text
+    assert "\x1b[4mhttps://photos.google.com/photo/k-old" in text  # links underlined
+
+
+def stats_items() -> list:
+    hour = 3600
+    return (
+        [named("IMG_1.jpg", -hour)] * 2
+        + [named("PXL_1.jpg", 2 * hour)] * 4
+        + [named("IMG-1-WA1.jpg", None)]
+    )
+
+
+@pytest.mark.parametrize("by_prefix", [False, True])
+def test_stats_colour_never_changes_the_layout(by_prefix: bool) -> None:
+    items = stats_items()
+    kwargs = {"total": len(items), "width": 80, "unicode": True, "by_prefix": by_prefix}
+    plain = format_stats(items, color=False, **kwargs)
+    assert ANSI.sub("", format_stats(items, color=True, **kwargs)) == plain
+
+
+def test_stats_colours_earlier_and_later_everywhere() -> None:
+    text = format_stats(stats_items(), total=7, width=80, color=True, unicode=True)
+    assert f"{CYAN}◀ Google earlier" in text and f"{MAGENTA}Google later ▶" in text
+    assert text.startswith("\x1b[1mOff by:")  # bold title
+    table = text[text.index("By filename prefix") :].splitlines()
+    assert table[1].startswith("\x1b[1m")  # bold header row
+    pxl = next(line for line in table if "PXL" in line)  # earlier 0, later 4
+    img = next(line for line in table if "IMG" in line)  # earlier 2, later 0
+    assert MAGENTA in pxl and CYAN not in pxl  # only non-zero counts are coloured
+    assert CYAN in img and MAGENTA not in img

@@ -232,6 +232,60 @@ class AuditResult:
     is_archived: bool = False
     is_owned: bool = True
 
+    def to_dict(self) -> dict[str, Any]:
+        """Lossless JSON-serialisable form; inverse of :meth:`from_dict`."""
+        return {
+            "media_key": self.media_key,
+            "dedup_key": self.dedup_key,
+            "filename": self.filename,
+            "url": self.url,
+            "category": self.category.value,
+            "explanation": self.explanation,
+            "convention": self.convention,
+            "confidence": self.confidence.value if self.confidence else None,
+            "precision": self.precision.value if self.precision else None,
+            "timezone_assumption": self.timezone_assumption,
+            "google_time": self.google_time.to_dict() if self.google_time else None,
+            "filename_time": self.filename_time,
+            "difference_seconds": self.difference_seconds,
+            "proposed": self.proposed.to_dict() if self.proposed else None,
+            "is_whatsapp": self.is_whatsapp,
+            "is_archived": self.is_archived,
+            "is_owned": self.is_owned,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> AuditResult:
+        """Rebuild a result from :meth:`to_dict` output.
+
+        Raises:
+            KeyError: If a required field is missing.
+            ValueError: If an enum or capture time field is invalid.
+        """
+        google = data.get("google_time")
+        proposed = data.get("proposed")
+        confidence = data.get("confidence")
+        precision = data.get("precision")
+        return cls(
+            media_key=data["media_key"],
+            dedup_key=data.get("dedup_key"),
+            filename=data.get("filename"),
+            url=data["url"],
+            category=Category(data["category"]),
+            explanation=data["explanation"],
+            convention=data.get("convention"),
+            confidence=Confidence(confidence) if confidence else None,
+            precision=Precision(precision) if precision else None,
+            timezone_assumption=data.get("timezone_assumption"),
+            google_time=CaptureTime.from_dict(google) if google else None,
+            filename_time=data.get("filename_time"),
+            difference_seconds=data.get("difference_seconds"),
+            proposed=CaptureTime.from_dict(proposed) if proposed else None,
+            is_whatsapp=bool(data.get("is_whatsapp", False)),
+            is_archived=bool(data.get("is_archived", False)),
+            is_owned=bool(data.get("is_owned", True)),
+        )
+
     def to_row(self) -> dict[str, Any]:
         """Flat dictionary for CSV export; keys match :data:`RESULT_COLUMNS`."""
         return {

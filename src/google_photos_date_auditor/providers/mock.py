@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from collections import deque
 from collections.abc import Callable, Sequence
@@ -97,6 +98,7 @@ class MockPhotosProvider(PhotosProvider):
         self.on_write: Callable[[str, CaptureTime], None] | None = None
         self.write_calls: list[tuple[str, str, CaptureTime]] = []
         self.read_calls = 0
+        self.persist_path: Path | None = None
 
     @property
     def name(self) -> str:
@@ -192,14 +194,40 @@ class MockPhotosProvider(PhotosProvider):
         with self._lock:
             if not self.ignore_writes:
                 self._items[media_key] = replace(self._items[media_key], capture=target)
+            if self.persist_path is not None:
+                self._save(self.persist_path)
+
+    def _save(self, path: Path) -> None:
+        items = []
+        for item in self._items.values():
+            local = item.capture.local if item.capture else None
+            captured = item.capture.utc.isoformat() if item.capture else None
+            raw: dict[str, Any] = {
+                "media_key": item.media_key,
+                "filename": item.filename,
+                "captured": local.isoformat() if local else captured,
+            }
+            for name, value, default in (
+                ("archived", item.is_archived, False),
+                ("video", item.is_video, False),
+                ("owned", item.is_owned, True),
+                ("inaccessible", item.inaccessible, False),
+            ):
+                if value != default:
+                    raw[name] = value
+            items.append(raw)
+        data = {"account": self._account, "page_size": self._page_size, "items": items}
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, path)
 
     def item_url(self, media_key: str) -> str:
         """See :meth:`PhotosProvider.item_url`."""
         return f"https://photos.google.com/photo/{media_key}"
 
     @classmethod
-    def from_json_file(cls, path: Path) -> MockPhotosProvider:
-        """Load a demo library from JSON.
+    def from_json_file(cls, path: Path, *, persist: bool = False) -> MockPhotosProvider:
+        """Load a demo library from JSON; with ``persist``, writes are saved back to the file.
 
         The file holds ``{"account": str, "page_size": int, "items": [...]}`` where each item has
         ``media_key``, ``filename`` and ``captured`` (ISO 8601 with offset, or null) and optional
@@ -229,8 +257,11 @@ class MockPhotosProvider(PhotosProvider):
                     inaccessible=bool(raw.get("inaccessible", False)),
                 )
             )
-        return cls(
+        provider = cls(
             items,
             page_size=int(data.get("page_size", 100)),
             account=str(data.get("account", "mock@example.com")),
         )
+        if persist:
+            provider.persist_path = path
+        return provider

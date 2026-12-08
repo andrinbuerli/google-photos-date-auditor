@@ -174,7 +174,7 @@ def execute_mutations(
     options: ExecutionOptions,
     *,
     now: datetime | None = None,
-    on_result: Callable[[ExecutionResult], None] | None = None,
+    on_result: Callable[[ExecutionResult], object] | None = None,
 ) -> ExecutionReport:
     """Execute mutations with the safeguards described in the module docstring.
 

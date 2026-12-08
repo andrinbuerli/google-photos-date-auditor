@@ -1,0 +1,364 @@
+"""End-to-end CLI tests with an injected mock provider (no network, no real library)."""
+
+import csv
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from google_photos_date_auditor.cli import Runtime, app
+from google_photos_date_auditor.journal import read_journal
+from google_photos_date_auditor.providers import AuthenticationError
+from google_photos_date_auditor.providers.mock import MockPhotosProvider
+from tests.conftest import sample_items
+
+NOW = datetime(2026, 12, 8, 12, tzinfo=UTC)
+EXPECTED_FILES = [
+    "metadata.sqlite",
+    "all_results.csv",
+    "mismatches.csv",
+    "unchecked.csv",
+    "proposed_changes.csv",
+    "change_plan.json",
+    "summary.json",
+    "audit.log",
+]
+
+
+@pytest.fixture
+def mock() -> MockPhotosProvider:
+    return MockPhotosProvider(sample_items(), page_size=3)
+
+
+@pytest.fixture
+def runtime(mock: MockPhotosProvider) -> Runtime:
+    return Runtime(provider_factory=lambda config: mock, now=lambda: NOW, progress=False)
+
+
+def invoke(runtime: Runtime, *args: str):
+    result = CliRunner().invoke(app, list(args), obj=runtime, catch_exceptions=False)
+    return result
+
+
+def scan(runtime: Runtime, out: Path, *extra: str):
+    return invoke(runtime, "scan", "--output-dir", str(out), *extra)
+
+
+def plan_entries(out: Path) -> dict[str, dict]:
+    data = json.loads((out / "change_plan.json").read_text())
+    return {entry["media_key"]: entry for entry in data["entries"]}
+
+
+# --- critical safety tests ----------------------------------------------------------------------
+
+
+def test_scan_without_hot_never_mutates(runtime, mock, tmp_path: Path) -> None:
+    result = scan(runtime, tmp_path)
+    assert result.exit_code == 0, result.output
+    assert mock.write_calls == []
+    assert "DRY RUN" in result.output
+    assert not (tmp_path / "mutation_journal.jsonl").exists()
+    for name in EXPECTED_FILES:
+        assert (tmp_path / name).exists(), name
+
+
+def test_apply_defaults_to_dry_run(runtime, mock, tmp_path: Path) -> None:
+    scan(runtime, tmp_path)
+    result = invoke(
+        runtime,
+        "apply",
+        "--plan",
+        str(tmp_path / "change_plan.json"),
+        "--output-dir",
+        str(tmp_path),
+    )
+    assert result.exit_code == 0, result.output
+    assert "DRY RUN" in result.output
+    assert mock.write_calls == []
+    summary = json.loads((tmp_path / "apply_summary.json").read_text())
+    assert summary["would_apply"] == summary["eligible_corrections"] > 0
+
+
+def test_rollback_defaults_to_dry_run(runtime, mock, tmp_path: Path) -> None:
+    scan(runtime, tmp_path, "--hot")
+    writes = len(mock.write_calls)
+    assert writes > 0
+    result = invoke(
+        runtime,
+        "rollback",
+        "--journal",
+        str(tmp_path / "mutation_journal.jsonl"),
+        "--output-dir",
+        str(tmp_path),
+    )
+    assert result.exit_code == 0, result.output
+    assert "DRY RUN" in result.output
+    assert len(mock.write_calls) == writes
+
+
+def test_max_changes_one(runtime, mock, tmp_path: Path) -> None:
+    result = scan(
+        runtime,
+        tmp_path,
+        "--hot",
+        "--max-changes",
+        "1",
+        "--include-whatsapp",
+        "--include-uncertain",
+        "--num-write-workers",
+        "4",
+    )
+    assert result.exit_code == 0, result.output
+    assert "HOT MODE" in result.output
+    assert len(mock.write_calls) == 1
+
+
+def test_low_confidence_not_applied_automatically(runtime, mock, tmp_path: Path) -> None:
+    scan(runtime, tmp_path, "--hot")
+    entries = plan_entries(tmp_path)
+    assert entries["low"]["confidence"] == "low"
+    assert not entries["low"]["eligible"]
+    assert "low" not in {key for key, _, _ in mock.write_calls}
+
+
+def test_whatsapp_requires_explicit_inclusion(runtime, mock, tmp_path: Path) -> None:
+    scan(runtime, tmp_path / "a", "--hot")
+    assert "whatsapp" not in {key for key, _, _ in mock.write_calls}
+    assert "--include-whatsapp" in plan_entries(tmp_path / "a")["whatsapp"]["ineligible_reason"]
+    scan(runtime, tmp_path / "b", "--hot", "--include-whatsapp")
+    assert "whatsapp" in {key for key, _, _ in mock.write_calls}
+
+
+def test_outdated_plan_cannot_overwrite(runtime, mock, tmp_path: Path) -> None:
+    from google_photos_date_auditor.providers.mock import MockItem
+    from tests.conftest import zurich
+
+    scan(runtime, tmp_path)
+    item = mock.item("date-off")
+    newer = zurich(2026, 11, 26, 9, 0, 0)
+    mock.set_item(MockItem(item.media_key, item.filename, newer))
+    result = invoke(
+        runtime,
+        "apply",
+        "--plan",
+        str(tmp_path / "change_plan.json"),
+        "--hot",
+        "--output-dir",
+        str(tmp_path),
+    )
+    assert result.exit_code == 0, result.output
+    assert mock.item("date-off").capture == newer
+    summary = json.loads((tmp_path / "apply_summary.json").read_text())
+    assert summary["skipped_breakdown"]["conflict"] == 1
+
+
+def test_failed_verification_stops_and_exits_nonzero(runtime, mock, tmp_path: Path) -> None:
+    scan(runtime, tmp_path)
+    mock.ignore_writes = True
+    result = invoke(
+        runtime,
+        "apply",
+        "--plan",
+        str(tmp_path / "change_plan.json"),
+        "--hot",
+        "--output-dir",
+        str(tmp_path),
+    )
+    assert result.exit_code == 1
+    assert "STOPPED" in result.output
+    assert len(mock.write_calls) == 1
+
+
+# --- workflows ------------------------------------------------------------------------------------
+
+
+def test_scan_hot_then_rollback_hot_restores(runtime, mock, tmp_path: Path) -> None:
+    before = {i.media_key: mock.item(i.media_key).capture for i in sample_items()}
+    result = scan(runtime, tmp_path, "--hot")
+    assert result.exit_code == 0, result.output
+    changed = {key for key, _, _ in mock.write_calls}
+    assert changed == {"date-off", "time-off", "archived"}
+    events = [r["event"] for r in read_journal(tmp_path / "mutation_journal.jsonl")]
+    assert events.count("applied") == 3
+    rescan = scan(runtime, tmp_path / "again")
+    assert (
+        json.loads((tmp_path / "again" / "summary.json").read_text())["eligible_corrections"] == 0
+    )
+    assert rescan.exit_code == 0
+
+    result = invoke(
+        runtime,
+        "rollback",
+        "--journal",
+        str(tmp_path / "mutation_journal.jsonl"),
+        "--hot",
+        "--output-dir",
+        str(tmp_path),
+    )
+    assert result.exit_code == 0, result.output
+    after = {i.media_key: mock.item(i.media_key).capture for i in sample_items()}
+    assert after == before
+    assert (tmp_path / "mutation_journal.rollback.jsonl").exists()
+
+
+def test_scan_reports_content(runtime, tmp_path: Path) -> None:
+    scan(runtime, tmp_path)
+    with (tmp_path / "all_results.csv").open() as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 10
+    assert {r["category"] for r in rows} >= {"MATCH", "DATE_MISMATCH", "UNRECOGNIZED_FILENAME"}
+    with (tmp_path / "unchecked.csv").open() as handle:
+        unchecked = {r["media_key"] for r in csv.DictReader(handle)}
+    assert unchecked == {"unrecognized", "invalid", "hidden"}
+    with (tmp_path / "proposed_changes.csv").open() as handle:
+        proposed = list(csv.DictReader(handle))
+    assert {"original_time", "proposed_time", "eligible", "url"} <= set(proposed[0])
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["total_accessible_images"] == 10
+    assert summary["inaccessible_images"] == 1
+    assert summary["videos_skipped"] == 1
+    assert summary["categories"]["MATCH"] == 1
+
+
+def test_scan_plan_is_deterministic(runtime, tmp_path: Path) -> None:
+    scan(runtime, tmp_path / "1")
+    scan(runtime, tmp_path / "2")
+    assert (tmp_path / "1" / "change_plan.json").read_bytes() == (
+        tmp_path / "2" / "change_plan.json"
+    ).read_bytes()
+
+
+def test_offline_rescan(runtime, mock, tmp_path: Path) -> None:
+    scan(runtime, tmp_path)
+    reads = mock.read_calls
+    result = scan(runtime, tmp_path, "--offline", "--timezone", "UTC")
+    assert result.exit_code == 0, result.output
+    assert mock.read_calls == reads
+
+
+def test_offline_hot_is_rejected(runtime, tmp_path: Path) -> None:
+    result = scan(runtime, tmp_path, "--offline", "--hot")
+    assert result.exit_code == 2
+    assert "--offline" in result.output
+
+
+def test_count(runtime, tmp_path: Path) -> None:
+    result = invoke(runtime, "count", "--output-dir", str(tmp_path))
+    assert result.exit_code == 0, result.output
+    assert "Total accessible images" in result.output
+    assert "10" in result.output
+    offline = invoke(runtime, "count", "--output-dir", str(tmp_path), "--offline")
+    assert offline.exit_code == 0
+
+
+def test_date_range_and_validation(runtime, tmp_path: Path) -> None:
+    result = scan(runtime, tmp_path, "--from-date", "2026-11-20", "--to-date", "2026-11-26")
+    assert result.exit_code == 0, result.output
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["total_accessible_images"] == 6
+    bad = scan(runtime, tmp_path / "x", "--from-date", "2026-12-01", "--to-date", "2026-11-01")
+    assert bad.exit_code == 2
+
+
+def test_invalid_timezone(runtime, tmp_path: Path) -> None:
+    assert scan(runtime, tmp_path, "--timezone", "Nowhere/City").exit_code == 2
+
+
+def test_apply_rejects_plan_for_other_account(runtime, tmp_path: Path) -> None:
+    scan(runtime, tmp_path)
+    path = tmp_path / "change_plan.json"
+    data = json.loads(path.read_text())
+    data["account"] = "someone-else@example.com"
+    path.write_text(json.dumps(data))
+    result = invoke(runtime, "apply", "--plan", str(path), "--output-dir", str(tmp_path))
+    assert result.exit_code == 3
+
+
+def test_apply_rejects_corrupt_plan(runtime, tmp_path: Path) -> None:
+    path = tmp_path / "plan.json"
+    path.write_text("{}")
+    result = invoke(runtime, "apply", "--plan", str(path), "--output-dir", str(tmp_path))
+    assert result.exit_code == 2
+
+
+def test_authentication_errors_exit_3(tmp_path: Path) -> None:
+    def factory(config):
+        raise AuthenticationError("not authenticated")
+
+    runtime = Runtime(provider_factory=factory, now=lambda: NOW, progress=False)
+    result = scan(runtime, tmp_path)
+    assert result.exit_code == 3
+    assert "not authenticated" in result.output
+
+
+def test_auth_stores_and_binds_session(tmp_path: Path) -> None:
+    cookies = tmp_path / "cookies.txt"
+    cookies.write_text("# Netscape HTTP Cookie File\nsecret-cookie-value\n")
+    calls = []
+
+    def verifier(path, index, expected, config):
+        calls.append((path, index, expected))
+        return "me@example.com"
+
+    runtime = Runtime(auth_verifier=verifier, now=lambda: NOW, progress=False)
+    auth_dir = tmp_path / "auth"
+    result = invoke(
+        runtime,
+        "auth",
+        "--cookies",
+        str(cookies),
+        "--auth-dir",
+        str(auth_dir),
+        "--account-index",
+        "1",
+        "--expect-account",
+        "me@example.com",
+    )
+    assert result.exit_code == 0, result.output
+    assert "me@example.com" in result.output
+    assert "secret-cookie-value" not in result.output
+    assert calls == [(cookies, 1, "me@example.com")]
+    assert (auth_dir / "cookies.txt").read_text() == cookies.read_text()
+    assert json.loads((auth_dir / "account.json").read_text())["account_index"] == 1
+    logout = invoke(runtime, "auth", "--logout", "--auth-dir", str(auth_dir))
+    assert "deleted" in logout.output
+    assert not (auth_dir / "cookies.txt").exists()
+
+
+def test_auth_requires_cookies(tmp_path: Path) -> None:
+    result = invoke(Runtime(progress=False), "auth", "--auth-dir", str(tmp_path))
+    assert result.exit_code == 2
+
+
+def test_mock_provider_from_config(tmp_path: Path) -> None:
+    library = Path(__file__).parents[2] / "examples" / "mock_library.json"
+    copy = tmp_path / "library.json"
+    copy.write_text(library.read_text())
+    runtime = Runtime(now=lambda: NOW, progress=False)
+    out = tmp_path / "out"
+    args = ["--set", "provider=mock", "--set", f"mock_library={copy}", "--output-dir", str(out)]
+    result = invoke(runtime, "scan", "--hot", "--max-changes", "1", *args)
+    assert result.exit_code == 0, result.output
+    assert json.loads((out / "summary.json").read_text())["applied_corrections"] == 1
+    rollback = invoke(
+        runtime, "rollback", "--journal", str(out / "mutation_journal.jsonl"), "--hot", *args
+    )
+    assert rollback.exit_code == 0, rollback.output
+    assert json.loads(copy.read_text()) == json.loads(library.read_text())
+
+
+def test_help_for_every_command() -> None:
+    runner = CliRunner()
+    for command in ("auth", "count", "scan", "apply", "rollback"):
+        result = runner.invoke(app, [command, "--help"])
+        assert result.exit_code == 0
+        assert "--" in result.output
+    assert "--hot" in runner.invoke(app, ["scan", "--help"]).output
+
+
+def test_version() -> None:
+    result = CliRunner().invoke(app, ["--version"])
+    assert result.exit_code == 0
+    assert result.output.strip()

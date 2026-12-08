@@ -1,0 +1,19 @@
+{
+  "account": "demo@example.com",
+  "page_size": 4,
+  "items": [
+    {"media_key": "AF1Qip-match", "filename": "IMG_20261128_142341.jpg", "captured": "2026-11-28T14:23:41+01:00"},
+    {"media_key": "AF1Qip-pixel-ok", "filename": "PXL_20261127_233000000.jpg", "captured": "2026-11-28T00:30:00+01:00"},
+    {"media_key": "AF1Qip-date-off", "filename": "IMG_20261127_101500.jpg", "captured": "2026-11-20T10:15:00+01:00"},
+    {"media_key": "AF1Qip-time-off", "filename": "PXL_20261126_080000000.jpg", "captured": "2026-11-26T12:00:00+01:00"},
+    {"media_key": "AF1Qip-screenshot", "filename": "Screenshot_20261124_211500_Chrome.jpg", "captured": "2026-11-25T08:00:00+01:00"},
+    {"media_key": "AF1Qip-whatsapp", "filename": "IMG-20261125-WA0001.jpg", "captured": "2026-11-26T18:30:00+01:00"},
+    {"media_key": "AF1Qip-low", "filename": "export_20261124_090000.jpg", "captured": "2026-11-22T09:00:00+01:00"},
+    {"media_key": "AF1Qip-unrecognized", "filename": "IMG_1234.JPG", "captured": "2026-11-23T09:00:00+01:00"},
+    {"media_key": "AF1Qip-invalid", "filename": "IMG_20261332_090000.jpg", "captured": "2026-11-21T09:00:00+01:00"},
+    {"media_key": "AF1Qip-dst-gap", "filename": "IMG_20260329_023000.jpg", "captured": "2026-03-29T09:00:00+02:00"},
+    {"media_key": "AF1Qip-archived", "filename": "IMG_20261119_070000.jpg", "captured": "2026-11-18T07:00:00+01:00", "archived": true},
+    {"media_key": "AF1Qip-shared", "filename": "IMG_20261117_070000.jpg", "captured": "2026-11-16T07:00:00+01:00", "owned": false},
+    {"media_key": "AF1Qip-video", "filename": "PXL_20261114_060000000.mp4", "captured": "2026-11-14T07:00:00+01:00", "video": true}
+  ]
+}

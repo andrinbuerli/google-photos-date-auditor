@@ -190,10 +190,10 @@ class Summary:
             data["unchecked"] = self.unchecked
         return data
 
-    def write(self, directory: Path) -> None:
-        """Write ``summary.json`` atomically."""
+    def write(self, directory: Path, name: str = SUMMARY) -> None:
+        """Write the summary as JSON (``summary.json`` by default) atomically."""
         atomic_write_text(
-            directory / SUMMARY, json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n"
+            directory / name, json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n"
         )
 
     def format_text(self) -> str:

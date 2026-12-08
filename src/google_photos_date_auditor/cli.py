@@ -1,0 +1,910 @@
+"""Command-line interface: ``google-photos-date-auditor auth|count|scan|apply|rollback``.
+
+Every command is DRY RUN unless ``--hot`` is passed, and says so prominently on stderr.
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Annotated, Any
+
+import typer
+from tqdm import tqdm
+
+from google_photos_date_auditor import __version__
+from google_photos_date_auditor.comparator import ComparisonSettings
+from google_photos_date_auditor.config import AppConfig, ConfigError, load_config
+from google_photos_date_auditor.executor import (
+    ExecutionOptions,
+    ExecutionReport,
+    Mutation,
+    Outcome,
+    execute_mutations,
+)
+from google_photos_date_auditor.journal import (
+    JournalError,
+    MutationJournal,
+    in_doubt,
+    read_journal,
+)
+from google_photos_date_auditor.models import Category
+from google_photos_date_auditor.parsers import default_registry
+from google_photos_date_auditor.planner import (
+    ChangePlan,
+    EligibilityPolicy,
+    PlanError,
+    build_plan,
+)
+from google_photos_date_auditor.progress import Progress
+from google_photos_date_auditor.providers.base import (
+    AuthenticationError,
+    PhotosProvider,
+    ProviderError,
+    RateLimiter,
+    ReadOnlyProvider,
+    ResilientProvider,
+    RetryPolicy,
+)
+from google_photos_date_auditor.providers.google_photos import AuthStore, GooglePhotosProvider
+from google_photos_date_auditor.providers.mock import MockPhotosProvider
+from google_photos_date_auditor.reporting import (
+    ALL_RESULTS,
+    AUDIT_LOG,
+    JOURNAL,
+    METADATA_DB,
+    MISMATCHES,
+    UNCHECKED,
+    Summary,
+    write_plan_files,
+    write_results_csv,
+)
+from google_photos_date_auditor.rollback import default_rollback_journal, rollback_mutations
+from google_photos_date_auditor.scanner import ScanError, Scanner, ScanOptions
+from google_photos_date_auditor.storage import MetadataStore, ScanScope, StorageError
+
+logger = logging.getLogger("google_photos_date_auditor")
+
+EXIT_FAILURES = 1
+EXIT_USAGE = 2
+EXIT_AUTH = 3
+EXIT_INTERRUPTED = 130
+
+LIMITATIONS = [
+    "Uses an unofficial, undocumented Google Photos web API (via gpwc); it may break or change.",
+    "Trash and the Locked Folder are never listed or modified.",
+    "Shared/partner items not owned by the account are audited but never modified.",
+]
+
+
+def default_provider_factory(config: AppConfig) -> PhotosProvider:
+    """Build the configured backend (without retry/read-only wrappers).
+
+    Raises:
+        AuthenticationError: If the Google session is missing, invalid, or for another account.
+        ConfigError: If the mock provider has no library file.
+    """
+    if config.provider == "mock":
+        if config.mock_library is None:
+            raise ConfigError("provider 'mock' needs mock_library")
+        return MockPhotosProvider.from_json_file(config.mock_library, persist=True)
+    stored = AuthStore(config.auth_dir).load()
+    return GooglePhotosProvider(
+        stored.cookies_path,
+        expected_account=stored.account,
+        account_index=stored.account_index,
+        timeout=config.request_timeout_seconds,
+        page_size=config.page_size,
+    )
+
+
+@dataclass
+class Runtime:
+    """Injected dependencies (tests replace these through ``CliRunner.invoke(obj=...)``).
+
+    Attributes:
+        provider_factory: Builds the backend from the configuration.
+        auth_verifier: Validates a cookies file; returns the signed-in account.
+        now: Current time.
+        progress: Whether to show progress bars.
+    """
+
+    provider_factory: Callable[[AppConfig], PhotosProvider] = default_provider_factory
+    auth_verifier: Callable[[Path, int, str | None, AppConfig], str] = field(
+        default=lambda cookies, index, expected, config: (
+            GooglePhotosProvider(
+                cookies,
+                expected_account=expected,
+                account_index=index,
+                timeout=config.request_timeout_seconds,
+            ).account
+        )
+    )
+    now: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
+    progress: bool = True
+
+
+app = typer.Typer(
+    name="google-photos-date-auditor",
+    help=(
+        "Audit Google Photos capture dates against timestamps in filenames and, only with "
+        "--hot, correct them. Every command is a DRY RUN unless --hot is given."
+    ),
+    no_args_is_help=True,
+    add_completion=False,
+    pretty_exceptions_enable=False,
+)
+
+
+def _version(value: bool) -> None:
+    if value:
+        typer.echo(__version__)
+        raise typer.Exit()
+
+
+@app.callback()
+def _main(
+    ctx: typer.Context,
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version", callback=_version, is_eager=True, help="Show the version and exit."
+        ),
+    ] = False,
+) -> None:
+    if not isinstance(ctx.obj, Runtime):
+        ctx.obj = Runtime()
+
+
+# --- shared options -------------------------------------------------------------------------------
+
+HotOpt = Annotated[
+    bool,
+    typer.Option(
+        "--hot",
+        help="Actually modify Google Photos. Without it, nothing is ever written (DRY RUN).",
+    ),
+]
+SetOpt = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--set",
+        metavar="KEY=VALUE",
+        help="Hydra override of any configs/config.yaml setting, e.g. --set requests_per_second=1."
+        " Repeatable.",
+    ),
+]
+VerboseOpt = Annotated[
+    bool, typer.Option("--verbose", "-v", help="Show INFO-level log messages on the console.")
+]
+OutputOpt = Annotated[
+    Path | None,
+    typer.Option(
+        "--output-dir",
+        help="Directory for the cache, reports, journal and audit.log [default: photo_audit].",
+    ),
+]
+TimezoneOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--timezone",
+        help="IANA zone for local-time filenames [default: Europe/Zurich].",
+    ),
+]
+NoProgressOpt = Annotated[
+    bool, typer.Option("--no-progress", help="Hide progress bars (e.g. for logs/CI).")
+]
+MaxChangesOpt = Annotated[
+    int | None,
+    typer.Option(
+        "--max-changes", min=0, help="Write at most this many corrections (never exceeded)."
+    ),
+]
+WriteWorkersOpt = Annotated[
+    int | None,
+    typer.Option(
+        "--num-write-workers",
+        min=1,
+        help="Concurrent capture-time updates [default: 1, i.e. sequential].",
+    ),
+]
+
+
+class _TqdmHandler(logging.Handler):
+    """Console log handler that does not break progress bars."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            tqdm.write(self.format(record), file=sys.stderr)
+        except Exception:  # noqa: BLE001 - logging must never raise
+            self.handleError(record)
+
+
+def _setup_logging(output_dir: Path | None, verbose: bool) -> None:
+    """Log to audit.log (DEBUG) and the console (WARNING, or INFO with --verbose).
+
+    Only this package's logger gets handlers; HTTP libraries stay at WARNING so request URLs and
+    session parameters never reach the log.
+    """
+    logger.handlers.clear()
+    logger.setLevel(logging.DEBUG)
+    logger.propagate = False
+    console = _TqdmHandler()
+    console.setLevel(logging.INFO if verbose else logging.WARNING)
+    console.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    logger.addHandler(console)
+    if output_dir is not None:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        handler = logging.FileHandler(output_dir / AUDIT_LOG, encoding="utf-8")
+        handler.setLevel(logging.DEBUG)
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s %(threadName)s %(name)s: %(message)s")
+        )
+        logger.addHandler(handler)
+    for name in ("urllib3", "requests", "gpwc"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
+def _banner(hot: bool, command: str) -> str:
+    if hot:
+        text = (
+            f"HOT MODE ({command}): eligible corrections WILL be written to Google Photos.\n"
+            "Every write is journaled and verified; see --max-changes to limit them."
+        )
+        color = typer.colors.RED
+    else:
+        text = (
+            f"DRY RUN ({command}): nothing will be modified in Google Photos.\n"
+            "Pass --hot to apply eligible corrections."
+        )
+        color = typer.colors.GREEN
+    rule = "=" * 72
+    typer.secho(f"{rule}\n{text}\n{rule}", fg=color, bold=True, err=True)
+    return "HOT" if hot else "DRY RUN"
+
+
+def _config(set_: list[str] | None, **flags: Any) -> AppConfig:
+    try:
+        return load_config(set_ or ()).with_overrides(**flags)
+    except ConfigError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+def _provider(runtime: Runtime, config: AppConfig, hot: bool) -> PhotosProvider:
+    """Backend wrapped with retries/rate limiting, and read-only unless ``hot``."""
+    inner = runtime.provider_factory(config)
+    # The client-side rate limit protects Google; the offline mock needs none.
+    rate = 0.0 if inner.name == "mock" else config.requests_per_second
+    resilient = ResilientProvider(
+        inner,
+        RetryPolicy(
+            max_attempts=config.max_attempts,
+            base_delay=config.backoff_base_seconds,
+            max_delay=config.backoff_max_seconds,
+        ),
+        RateLimiter(rate),
+    )
+    return resilient if hot else ReadOnlyProvider(resilient)
+
+
+def _fail(message: str, code: int) -> typer.Exit:
+    logger.error(message)
+    typer.secho(f"Error: {message}", fg=typer.colors.RED, err=True)
+    return typer.Exit(code)
+
+
+def _guard(fn: Callable[[], int]) -> None:
+    """Run a command body, mapping known errors to messages and exit codes."""
+    try:
+        code = fn()
+    except KeyboardInterrupt:
+        typer.secho(
+            "\nInterrupted. Progress is saved; continue with 'scan --resume' (or re-run "
+            "'apply'/'rollback', which re-check every item).",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
+        raise typer.Exit(EXIT_INTERRUPTED) from None
+    except AuthenticationError as exc:
+        raise _fail(str(exc), EXIT_AUTH) from exc
+    except (ConfigError, ScanError, PlanError, JournalError, StorageError) as exc:
+        raise _fail(str(exc), EXIT_USAGE) from exc
+    except ProviderError as exc:
+        raise _fail(f"Google Photos request failed: {exc}", EXIT_FAILURES) from exc
+    raise typer.Exit(code)
+
+
+def _execute(
+    mutations: list[Mutation],
+    provider: PhotosProvider,
+    journal_path: Path | None,
+    operation: str,
+    options: ExecutionOptions,
+    runtime: Runtime,
+    summary: Summary,
+) -> ExecutionReport:
+    """Run mutations with a progress bar and a journal (HOT only)."""
+    if journal_path is not None and journal_path.exists():
+        doubtful = in_doubt(read_journal(journal_path))
+        summary.in_doubt_from_previous_runs = len(doubtful)
+        if doubtful:
+            logger.warning(
+                "%d write(s) in %s were interrupted before verification; their current remote "
+                "values are re-checked before anything else is written",
+                len(doubtful),
+                journal_path,
+            )
+    progress = Progress(runtime.progress)
+    journal = (
+        MutationJournal(journal_path, operation, provider.account)
+        if options.hot and journal_path is not None
+        else None
+    )
+    label = "Applying corrections" if options.hot else "Checking corrections (dry run)"
+    try:
+        with progress.bar(label, len(mutations), unit="item") as bar:
+            report = execute_mutations(
+                mutations,
+                provider,
+                journal,
+                options,
+                now=runtime.now(),
+                on_result=lambda _result: bar.update(1),
+            )
+    finally:
+        if journal is not None:
+            journal.close()
+    for result in report.results:
+        level = logging.INFO
+        if result.outcome in (Outcome.FAILED, Outcome.VERIFICATION_FAILED):
+            level = logging.ERROR
+        elif result.outcome in (Outcome.CONFLICT, Outcome.MISSING, Outcome.INVALID):
+            level = logging.WARNING
+        logger.log(
+            level,
+            "%s %s (%s): %s",
+            result.outcome.value,
+            result.mutation.media_key,
+            result.mutation.filename,
+            result.message,
+        )
+    summary.add_execution(report)
+    return report
+
+
+def _finish(summary: Summary, started: float, directory: Path | None, name: str) -> int:
+    summary.runtime_seconds = round(time.monotonic() - started, 3)
+    if directory is not None:
+        summary.write(directory, name)
+    typer.echo(summary.format_text())
+    return EXIT_FAILURES if summary.failed_corrections or summary.stopped_reason else 0
+
+
+def _local_midnight(day: date, config: AppConfig) -> int:
+    value = datetime(day.year, day.month, day.day, tzinfo=config.zone())
+    return int(value.timestamp() * 1000)
+
+
+# --- commands -------------------------------------------------------------------------------------
+
+
+@app.command()
+def auth(
+    ctx: typer.Context,
+    cookies: Annotated[
+        Path | None,
+        typer.Option(
+            "--cookies",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="Netscape cookies.txt exported from a signed-in photos.google.com session.",
+        ),
+    ] = None,
+    account_index: Annotated[
+        int,
+        typer.Option(
+            "--account-index", min=0, help="The N in photos.google.com/u/N/ for multi-login."
+        ),
+    ] = 0,
+    expect_account: Annotated[
+        str | None,
+        typer.Option(
+            "--expect-account",
+            help="Refuse the session unless it belongs to this e-mail address.",
+        ),
+    ] = None,
+    logout: Annotated[
+        bool, typer.Option("--logout", help="Delete the stored session cookies and exit.")
+    ] = False,
+    auth_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--auth-dir", help="Where to keep credentials [default: per-user config directory]."
+        ),
+    ] = None,
+    set_: SetOpt = None,
+    verbose: VerboseOpt = False,
+) -> None:
+    """Verify a browser session and store it locally, bound to its Google account.
+
+    Never modifies your library. The cookies grant full access to the Google account: they are
+    copied with owner-only permissions and never logged or sent anywhere but photos.google.com.
+    """
+    runtime: Runtime = ctx.obj
+    _banner(False, "auth")
+    _setup_logging(None, verbose)
+
+    def body() -> int:
+        config = _config(set_, auth_dir=auth_dir)
+        store = AuthStore(config.auth_dir)
+        if logout:
+            removed = store.clear()
+            typer.echo("Stored session deleted." if removed else "No stored session found.")
+            return 0
+        if cookies is None:
+            raise typer.BadParameter("--cookies is required (or use --logout)")
+        account = runtime.auth_verifier(cookies, account_index, expect_account, config)
+        store.save_cookies(cookies)
+        store.bind_account(account, account_index)
+        typer.echo(f"Authenticated as {account}. Session stored in {store.directory}.")
+        typer.echo(
+            "You may now delete the exported cookies file; the stored copy is private to you."
+        )
+        return 0
+
+    _guard(body)
+
+
+@app.command()
+def count(
+    ctx: typer.Context,
+    offline: Annotated[
+        bool,
+        typer.Option("--offline", help="Report counts from the local cache without network."),
+    ] = False,
+    resume: Annotated[
+        bool, typer.Option("--resume", help="Continue an interrupted enumeration.")
+    ] = False,
+    output_dir: OutputOpt = None,
+    set_: SetOpt = None,
+    verbose: VerboseOpt = False,
+    no_progress: NoProgressOpt = False,
+) -> None:
+    """Count accessible images (library + archive) without downloading anything."""
+    runtime: Runtime = ctx.obj
+    started = time.monotonic()
+    mode = _banner(False, "count")
+
+    def body() -> int:
+        config = _config(set_, output_dir=output_dir)
+        _setup_logging(config.output_dir, verbose)
+        progress = Progress(runtime.progress and not no_progress)
+        provider = None if offline else _provider(runtime, config, hot=False)
+        with MetadataStore(config.output_dir / METADATA_DB) as store:
+            scanner = Scanner(
+                store, provider, default_registry(), _comparison(config, runtime), progress
+            )
+            if offline:
+                scan = store.latest_scan()
+                if scan is None:
+                    raise ScanError("no cached scan; run 'count' or 'scan' online first")
+            else:
+                scan = scanner.prepare(ScanOptions(ScanScope(), resume=resume))
+                scanner.enumerate(scan)
+                scan = store.latest_scan()
+                assert scan is not None  # prepare() created or selected one
+            counts = store.counts(scan.scan_id)
+            summary = Summary(
+                mode=mode,
+                command="count",
+                account=scan.account,
+                provider=scan.provider,
+                output_dir=str(config.output_dir),
+                started_at=scan.started_at,
+                enumeration_complete=scan.enumeration_complete,
+                total_accessible_images=counts["images"],
+                videos_skipped=counts["videos"],
+                archived_images=counts["archived"],
+                not_owned_images=counts["not_owned"],
+                limitations=LIMITATIONS,
+            )
+        return _finish(summary, started, None, "")
+
+    _guard(body)
+
+
+def _comparison(config: AppConfig, runtime: Runtime) -> ComparisonSettings:
+    return ComparisonSettings(
+        timezone=config.zone(),
+        tolerance_seconds=config.tolerance_seconds,
+        reference_time=runtime.now(),
+    )
+
+
+@app.command()
+def scan(
+    ctx: typer.Context,
+    hot: HotOpt = False,
+    num_workers: Annotated[
+        int | None,
+        typer.Option("--num-workers", min=1, help="Threads comparing timestamps [default: 8]."),
+    ] = None,
+    num_download_workers: Annotated[
+        int | None,
+        typer.Option(
+            "--num-download-workers",
+            min=1,
+            help="Concurrent metadata lookups (filenames, times; never image bytes) [default: 4].",
+        ),
+    ] = None,
+    num_write_workers: WriteWorkersOpt = None,
+    timezone: TimezoneOpt = None,
+    tolerance_seconds: Annotated[
+        float | None,
+        typer.Option(
+            "--tolerance-seconds", min=0, help="Max difference counted as a match [default: 2]."
+        ),
+    ] = None,
+    from_date: Annotated[
+        datetime | None,
+        typer.Option(
+            "--from-date",
+            formats=["%Y-%m-%d"],
+            help="Only images captured on/after this local date (YYYY-MM-DD).",
+        ),
+    ] = None,
+    to_date: Annotated[
+        datetime | None,
+        typer.Option(
+            "--to-date",
+            formats=["%Y-%m-%d"],
+            help="Only images captured on/before this local date (YYYY-MM-DD).",
+        ),
+    ] = None,
+    max_images: Annotated[
+        int | None,
+        typer.Option("--max-images", min=1, help="Stop after enumerating this many images."),
+    ] = None,
+    max_changes: MaxChangesOpt = None,
+    output_dir: OutputOpt = None,
+    include_uncertain: Annotated[
+        bool,
+        typer.Option(
+            "--include-uncertain", help="Also allow low-confidence corrections to be applied."
+        ),
+    ] = False,
+    include_whatsapp: Annotated[
+        bool,
+        typer.Option(
+            "--include-whatsapp",
+            help="Also allow WhatsApp corrections (their dates may be receive/save dates).",
+        ),
+    ] = False,
+    resume: Annotated[
+        bool,
+        typer.Option("--resume", help="Continue the interrupted scan with the same options."),
+    ] = False,
+    offline: Annotated[
+        bool,
+        typer.Option("--offline", help="Reprocess the cached metadata without network access."),
+    ] = False,
+    set_: SetOpt = None,
+    verbose: VerboseOpt = False,
+    no_progress: NoProgressOpt = False,
+) -> None:
+    """Audit the library: enumerate, compare, write reports and a change plan.
+
+    With --hot, eligible corrections from the new plan are applied immediately (journaled,
+    verified, limited by --max-changes).
+    """
+    runtime: Runtime = ctx.obj
+    started = time.monotonic()
+    mode = _banner(hot, "scan")
+
+    def body() -> int:
+        if hot and offline:
+            raise ConfigError("--hot needs network access and cannot be combined with --offline")
+        if resume and offline:
+            raise ConfigError("--resume and --offline are mutually exclusive")
+        config = _config(
+            set_,
+            num_workers=num_workers,
+            num_download_workers=num_download_workers,
+            num_write_workers=num_write_workers,
+            timezone=timezone,
+            tolerance_seconds=tolerance_seconds,
+            output_dir=output_dir,
+            include_uncertain=include_uncertain or None,
+            include_whatsapp=include_whatsapp or None,
+        )
+        out = config.output_dir
+        _setup_logging(out, verbose)
+        logger.info("scan started in %s mode (version %s)", mode, __version__)
+        scope = ScanScope(
+            from_ms=_local_midnight(from_date.date(), config) if from_date else None,
+            to_ms=(
+                _local_midnight(to_date.date() + timedelta(days=1), config) if to_date else None
+            ),
+            max_images=max_images,
+        )
+        if scope.from_ms is not None and scope.to_ms is not None and scope.from_ms >= scope.to_ms:
+            raise ConfigError("--from-date must not be after --to-date")
+        options = ScanOptions(
+            scope=scope,
+            resume=resume,
+            offline=offline,
+            num_workers=config.num_workers,
+            num_download_workers=config.num_download_workers,
+            details_batch_size=config.details_batch_size,
+        )
+        provider = None if offline else _provider(runtime, config, hot)
+        progress = Progress(runtime.progress and not no_progress)
+        policy = EligibilityPolicy(config.include_uncertain, config.include_whatsapp)
+        with MetadataStore(out / METADATA_DB) as store:
+            scanner = Scanner(
+                store, provider, default_registry(), _comparison(config, runtime), progress
+            )
+            state = scanner.prepare(options)
+            scanner.enumerate(state)
+            scanner.fetch_details(state, options)
+            categories = scanner.process(state, options)
+            state = store.latest_scan() or state
+            counts = store.counts(state.scan_id)
+            detail_counts = store.detail_counts(state.scan_id)
+            sid = state.scan_id
+            write_results_csv(out / ALL_RESULTS, store.iter_results(sid))
+            write_results_csv(
+                out / MISMATCHES,
+                (r for r in store.iter_results(sid) if r.category in _MISMATCH_REPORT),
+            )
+            write_results_csv(
+                out / UNCHECKED,
+                (r for r in store.iter_results(sid) if r.category in _UNCHECKED_REPORT),
+            )
+            plan = build_plan(
+                (r for r in store.iter_results(sid) if r.proposed is not None),
+                policy,
+                account=state.account,
+                settings={
+                    "timezone": config.timezone,
+                    "tolerance_seconds": config.tolerance_seconds,
+                    "include_uncertain": config.include_uncertain,
+                    "include_whatsapp": config.include_whatsapp,
+                    "from_date": from_date.date().isoformat() if from_date else None,
+                    "to_date": to_date.date().isoformat() if to_date else None,
+                },
+            )
+        write_plan_files(out, plan)
+        summary = Summary(
+            mode=mode,
+            command="scan",
+            account=state.account,
+            provider=state.provider,
+            timezone=config.timezone,
+            output_dir=str(out),
+            started_at=state.started_at,
+            enumeration_complete=state.enumeration_complete,
+            total_accessible_images=counts["images"],
+            videos_skipped=counts["videos"],
+            archived_images=counts["archived"],
+            not_owned_images=counts["not_owned"],
+            inaccessible_images=detail_counts["missing"],
+            proposed_corrections=len(plan.entries),
+            eligible_corrections=len(plan.eligible_entries()),
+            limitations=LIMITATIONS,
+        )
+        summary.add_categories(categories)
+        eligible = [_mutation(entry) for entry in plan.eligible_entries()]
+        if hot:
+            assert provider is not None  # --hot with --offline is rejected above
+            options_exec = ExecutionOptions(
+                hot=True,
+                max_changes=max_changes,
+                num_write_workers=config.num_write_workers,
+                stop_on_failure=config.stop_on_failure,
+            )
+            _execute(eligible, provider, out / JOURNAL, "apply", options_exec, runtime, summary)
+        else:
+            summary.would_apply = (
+                len(eligible) if max_changes is None else min(len(eligible), max_changes)
+            )
+        typer.echo(f"Reports written to {out}/ (change plan: {out / 'change_plan.json'})")
+        return _finish(summary, started, out, "summary.json")
+
+    _guard(body)
+
+
+_MISMATCH_REPORT = frozenset(
+    {
+        Category.DATE_MISMATCH,
+        Category.TIME_MISMATCH,
+        Category.DATE_AND_TIME_MISMATCH,
+        Category.LOW_CONFIDENCE,
+        Category.AMBIGUOUS_TIMEZONE,
+    }
+)
+_UNCHECKED_REPORT = frozenset(
+    {
+        Category.UNRECOGNIZED_FILENAME,
+        Category.INVALID_FILENAME_DATE,
+        Category.MISSING_METADATA,
+        Category.PROCESSING_ERROR,
+    }
+)
+
+
+def _mutation(entry: Any) -> Mutation:
+    return Mutation(
+        media_key=entry.media_key,
+        dedup_key=entry.dedup_key,
+        filename=entry.filename,
+        expected=entry.original,
+        target=entry.proposed,
+    )
+
+
+@app.command()
+def apply(
+    ctx: typer.Context,
+    plan: Annotated[
+        Path,
+        typer.Option(
+            "--plan",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="change_plan.json produced by 'scan' (review/edit 'eligible' before applying).",
+        ),
+    ],
+    hot: HotOpt = False,
+    max_changes: MaxChangesOpt = None,
+    num_write_workers: WriteWorkersOpt = None,
+    journal: Annotated[
+        Path | None,
+        typer.Option(
+            "--journal", help="Mutation journal to append to [default: OUTPUT_DIR/" + JOURNAL + "]."
+        ),
+    ] = None,
+    output_dir: OutputOpt = None,
+    set_: SetOpt = None,
+    verbose: VerboseOpt = False,
+    no_progress: NoProgressOpt = False,
+) -> None:
+    """Apply the eligible entries of a reviewed change plan.
+
+    Each item is re-read first and skipped if Google Photos changed since the audit. DRY RUN
+    unless --hot: then it only reports what would be written.
+    """
+    runtime: Runtime = ctx.obj
+    started = time.monotonic()
+    mode = _banner(hot, "apply")
+
+    def body() -> int:
+        config = _config(set_, output_dir=output_dir, num_write_workers=num_write_workers)
+        out = config.output_dir
+        _setup_logging(out, verbose)
+        change_plan = ChangePlan.from_json(plan.read_text(encoding="utf-8"))
+        provider = _provider(runtime, config, hot)
+        if change_plan.account.casefold() != provider.account.casefold():
+            raise AuthenticationError(
+                "the change plan was made for a different Google account than the current session"
+            )
+        mutations = [_mutation(entry) for entry in change_plan.eligible_entries()]
+        summary = Summary(
+            mode=mode,
+            command="apply",
+            account=provider.account,
+            provider=provider.name,
+            output_dir=str(out),
+            proposed_corrections=len(change_plan.entries),
+            eligible_corrections=len(mutations),
+            limitations=LIMITATIONS,
+        )
+        runtime.progress = runtime.progress and not no_progress
+        _execute(
+            mutations,
+            provider,
+            journal or out / JOURNAL,
+            "apply",
+            ExecutionOptions(
+                hot=hot,
+                max_changes=max_changes,
+                num_write_workers=config.num_write_workers,
+                stop_on_failure=config.stop_on_failure,
+            ),
+            runtime,
+            summary,
+        )
+        return _finish(summary, started, out, "apply_summary.json")
+
+    _guard(body)
+
+
+@app.command()
+def rollback(
+    ctx: typer.Context,
+    journal: Annotated[
+        Path,
+        typer.Option(
+            "--journal",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+            help="Mutation journal whose changes should be undone.",
+        ),
+    ],
+    hot: HotOpt = False,
+    max_changes: MaxChangesOpt = None,
+    num_write_workers: WriteWorkersOpt = None,
+    rollback_journal: Annotated[
+        Path | None,
+        typer.Option(
+            "--rollback-journal",
+            help="Journal for the restore writes [default: JOURNAL.rollback.jsonl].",
+        ),
+    ] = None,
+    output_dir: OutputOpt = None,
+    set_: SetOpt = None,
+    verbose: VerboseOpt = False,
+    no_progress: NoProgressOpt = False,
+) -> None:
+    """Restore the original capture times recorded in a mutation journal.
+
+    An item is only restored if Google Photos still shows the value this tool wrote, so later
+    manual edits are preserved. DRY RUN unless --hot.
+    """
+    runtime: Runtime = ctx.obj
+    started = time.monotonic()
+    mode = _banner(hot, "rollback")
+
+    def body() -> int:
+        config = _config(set_, output_dir=output_dir, num_write_workers=num_write_workers)
+        out = config.output_dir
+        _setup_logging(out, verbose)
+        records = read_journal(journal)
+        accounts = {r.get("account") for r in records if r.get("event") == "run_start"}
+        provider = _provider(runtime, config, hot)
+        if any(str(a).casefold() != provider.account.casefold() for a in accounts):
+            raise AuthenticationError(
+                "the journal records changes for a different Google account than the session"
+            )
+        mutations = rollback_mutations(records)
+        summary = Summary(
+            mode=mode,
+            command="rollback",
+            account=provider.account,
+            provider=provider.name,
+            output_dir=str(out),
+            proposed_corrections=len(mutations),
+            eligible_corrections=len(mutations),
+            limitations=LIMITATIONS,
+        )
+        runtime.progress = runtime.progress and not no_progress
+        _execute(
+            mutations,
+            provider,
+            rollback_journal or default_rollback_journal(journal),
+            "rollback",
+            ExecutionOptions(
+                hot=hot,
+                max_changes=max_changes,
+                num_write_workers=config.num_write_workers,
+                stop_on_failure=config.stop_on_failure,
+            ),
+            runtime,
+            summary,
+        )
+        return _finish(summary, started, out, "rollback_summary.json")
+
+    _guard(body)
+
+
+def main() -> None:
+    """Console-script entry point."""
+    app()

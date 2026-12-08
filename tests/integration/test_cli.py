@@ -98,6 +98,29 @@ def test_rollback_defaults_to_dry_run(runtime, mock, tmp_path: Path) -> None:
     assert len(mock.write_calls) == writes
 
 
+def test_apply_and_rollback_default_to_files_in_output_dir(runtime, mock, tmp_path: Path) -> None:
+    scan(runtime, tmp_path, "--hot", "--max-changes", "1")
+    assert len(mock.write_calls) == 1
+    applied = invoke(runtime, "apply", "--output-dir", str(tmp_path))
+    assert applied.exit_code == 0, applied.output
+    assert json.loads((tmp_path / "apply_summary.json").read_text())["would_apply"] > 0
+    undone = invoke(runtime, "rollback", "--output-dir", str(tmp_path), "--hot")
+    assert undone.exit_code == 0, undone.output
+    assert len(mock.write_calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("command", "missing"), [("apply", "change plan"), ("rollback", "journal")]
+)
+def test_apply_and_rollback_without_files_explain(
+    runtime, tmp_path: Path, command, missing
+) -> None:
+    result = invoke(runtime, command, "--output-dir", str(tmp_path))
+    assert result.exit_code == 2
+    assert f"no {missing}" in result.output
+    assert "scan" in result.output
+
+
 def test_max_changes_one(runtime, mock, tmp_path: Path) -> None:
     result = scan(
         runtime,

@@ -65,6 +65,7 @@ from google_photos_date_auditor.providers.mock import MockPhotosProvider
 from google_photos_date_auditor.reporting import (
     ALL_RESULTS,
     AUDIT_LOG,
+    CHANGE_PLAN,
     JOURNAL,
     METADATA_DB,
     MISMATCHES,
@@ -823,15 +824,16 @@ def _mutation(entry: Any) -> Mutation:
 def apply(
     ctx: typer.Context,
     plan: Annotated[
-        Path,
+        Path | None,
         typer.Option(
             "--plan",
-            exists=True,
             dir_okay=False,
-            readable=True,
-            help="change_plan.json produced by 'scan' (review/edit 'eligible' before applying).",
+            help=(
+                "change_plan.json produced by 'scan' (review/edit 'eligible' before applying; "
+                f"default: OUTPUT_DIR/{CHANGE_PLAN})."
+            ),
         ),
-    ],
+    ] = None,
     hot: HotOpt = False,
     max_changes: MaxChangesOpt = None,
     num_write_workers: WriteWorkersOpt = None,
@@ -859,7 +861,10 @@ def apply(
         config = _config(set_, output_dir=output_dir, num_write_workers=num_write_workers)
         out = config.output_dir
         _setup_logging(out, verbose)
-        change_plan = ChangePlan.from_json(plan.read_text(encoding="utf-8"))
+        plan_path = plan or out / CHANGE_PLAN
+        if not plan_path.is_file():
+            raise ConfigError(f"no change plan at {plan_path}; run 'scan' first or pass --plan")
+        change_plan = ChangePlan.from_json(plan_path.read_text(encoding="utf-8"))
         provider = _provider(runtime, config, hot)
         if change_plan.account.casefold() != provider.account.casefold():
             raise AuthenticationError(
@@ -900,15 +905,13 @@ def apply(
 def rollback(
     ctx: typer.Context,
     journal: Annotated[
-        Path,
+        Path | None,
         typer.Option(
             "--journal",
-            exists=True,
             dir_okay=False,
-            readable=True,
-            help="Mutation journal whose changes should be undone.",
+            help=f"Journal whose changes should be undone (default: OUTPUT_DIR/{JOURNAL}).",
         ),
-    ],
+    ] = None,
     hot: HotOpt = False,
     max_changes: MaxChangesOpt = None,
     num_write_workers: WriteWorkersOpt = None,
@@ -937,7 +940,13 @@ def rollback(
         config = _config(set_, output_dir=output_dir, num_write_workers=num_write_workers)
         out = config.output_dir
         _setup_logging(out, verbose)
-        records = read_journal(journal)
+        journal_path = journal or out / JOURNAL
+        if not journal_path.is_file():
+            raise ConfigError(
+                f"no journal at {journal_path}; nothing was written by 'scan --hot' or 'apply "
+                "--hot' there, or pass --journal"
+            )
+        records = read_journal(journal_path)
         accounts = {r.get("account") for r in records if r.get("event") == "run_start"}
         provider = _provider(runtime, config, hot)
         if any(str(a).casefold() != provider.account.casefold() for a in accounts):
@@ -959,7 +968,7 @@ def rollback(
         _execute(
             mutations,
             provider,
-            rollback_journal or default_rollback_journal(journal),
+            rollback_journal or default_rollback_journal(journal_path),
             "rollback",
             ExecutionOptions(
                 hot=hot,

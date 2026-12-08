@@ -68,9 +68,9 @@ cleanly, like Ctrl+C: writes in progress finish and are journaled, and `scan --r
 google-photos-date-auditor count                        # count images (read-only)
 google-photos-date-auditor scan --num-workers 16        # audit (dry run)
 google-photos-date-auditor scan --hot --max-changes 1   # fix one photo, then check it in the web UI
-google-photos-date-auditor apply --plan photo_audit/change_plan.json --hot
-google-photos-date-auditor rollback --journal photo_audit/mutation_journal.jsonl        # preview undo
-google-photos-date-auditor rollback --journal photo_audit/mutation_journal.jsonl --hot  # undo
+google-photos-date-auditor apply --hot                  # apply photo_audit/change_plan.json
+google-photos-date-auditor rollback                     # preview undoing photo_audit's writes
+google-photos-date-auditor rollback --hot               # undo them
 ```
 
 To try it without a Google account, run `just demo`. It uses a built-in mock library.

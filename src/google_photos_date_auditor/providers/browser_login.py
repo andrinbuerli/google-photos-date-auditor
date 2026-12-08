@@ -3,18 +3,27 @@
 The person signs in to photos.google.com in an ordinary Chrome/Chromium window, started with a
 fresh profile and no automation or debugging flags: nothing is typed or clicked for them, and
 Google's own sign-in checks apply unchanged. After they close the window, the same profile is
-reopened headless with ``--remote-debugging-pipe`` (a pipe to this process, not a network port)
-only to read the cookies, and the profile is then deleted.
+reopened headless only to read the cookies over the DevTools protocol, and the profile is then
+deleted. Two transports carry that protocol:
 
-POSIX only (Linux, macOS): the DevTools pipe is passed as file descriptors 3 and 4.
+* ``pipe`` (Linux, macOS): ``--remote-debugging-pipe`` on file descriptors 3 and 4, a pipe to
+  this process and no network port.
+* ``port`` (Windows, where a child process cannot be given extra file descriptors):
+  ``--remote-debugging-port=0``, a random port on 127.0.0.1 announced in the profile's
+  ``DevToolsActivePort`` file, spoken to over a WebSocket. It is open only for the few seconds
+  of the headless run, which holds nothing but the fresh sign-in.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import select
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -42,6 +51,21 @@ APP_PATHS = (
     Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
     Path("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
 )
+
+
+#: Windows install folders below these environment variables, in order of preference.
+WINDOWS_APP_PATHS = (
+    ("PROGRAMFILES", r"Google\Chrome\Application\chrome.exe"),
+    ("PROGRAMFILES(X86)", r"Google\Chrome\Application\chrome.exe"),
+    ("LOCALAPPDATA", r"Google\Chrome\Application\chrome.exe"),
+    ("LOCALAPPDATA", r"Chromium\Application\chrome.exe"),
+    ("PROGRAMFILES(X86)", r"Microsoft\Edge\Application\msedge.exe"),
+    ("PROGRAMFILES", r"Microsoft\Edge\Application\msedge.exe"),
+    ("PROGRAMFILES", r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+    ("LOCALAPPDATA", r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+)
+#: Executable names searched on ``PATH`` on Windows (``shutil.which`` adds ``.exe``).
+WINDOWS_NAMES = ("chrome", "msedge", "brave")
 
 
 class BrowserLoginError(RuntimeError):
@@ -77,11 +101,36 @@ def require_display(environ: Mapping[str, str] | None = None, platform: str | No
     )
 
 
-def find_browser(explicit: Path | None = None) -> Path:
+def windows_browser_paths(environ: Mapping[str, str]) -> list[Path]:
+    """Usual Windows install locations of Chrome, Chromium, Edge and Brave.
+
+    Args:
+        environ: Environment holding ``PROGRAMFILES``, ``PROGRAMFILES(X86)`` and
+            ``LOCALAPPDATA``; locations whose variable is unset are left out.
+    """
+    folded = {key.upper(): value for key, value in environ.items()}
+    return [
+        Path(folded[var], *relative.split("\\"))
+        for var, relative in WINDOWS_APP_PATHS
+        if folded.get(var)
+    ]
+
+
+def find_browser(
+    explicit: Path | None = None,
+    *,
+    platform: str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> Path:
     """Locate a Chromium-based browser.
+
+    Searches ``PATH``, then the usual install folders (macOS applications; on Windows the
+    Program Files and per-user AppData folders).
 
     Args:
         explicit: Path given by the person; used as is when it exists.
+        platform: ``sys.platform`` value (default: the current one).
+        environ: Environment for the Windows folders (default: :data:`os.environ`).
 
     Raises:
         BrowserLoginError: If ``explicit`` does not exist, or no known browser is installed.
@@ -90,11 +139,15 @@ def find_browser(explicit: Path | None = None) -> Path:
         if not explicit.is_file():
             raise BrowserLoginError(f"no browser at {explicit}")
         return explicit
-    for name in BROWSER_NAMES:
+    windows = (sys.platform if platform is None else platform) == "win32"
+    for name in (*BROWSER_NAMES, *(WINDOWS_NAMES if windows else ())):
         found = shutil.which(name)
         if found:
             return Path(found)
-    for path in APP_PATHS:
+    candidates = list(APP_PATHS)
+    if windows:
+        candidates = windows_browser_paths(os.environ if environ is None else environ)
+    for path in candidates:
         if path.is_file():
             return path
     raise BrowserLoginError(
@@ -119,9 +172,14 @@ def _profile_flags(profile: Path) -> list[str]:
     # The same cookie encryption key must be used in both runs, independent of desktop keyrings.
     if sys.platform == "darwin":
         flags.append("--use-mock-keychain")
-    else:
+    elif sys.platform != "win32":  # Windows encrypts with the user's DPAPI key in both runs
         flags.append("--password-store=basic")
     return flags
+
+
+def default_transport(platform: str | None = None) -> str:
+    """DevTools transport for the cookie export: ``"port"`` on Windows, else ``"pipe"``."""
+    return "port" if (sys.platform if platform is None else platform) == "win32" else "pipe"
 
 
 def sign_in_with_browser(
@@ -130,6 +188,7 @@ def sign_in_with_browser(
     *,
     on_open: Callable[[], None] = lambda: None,
     timeout: float = 60.0,
+    transport: str | None = None,
 ) -> str:
     """Let the person sign in in a browser window, then return the session as cookies.txt.
 
@@ -141,6 +200,8 @@ def sign_in_with_browser(
         profile: Profile directory to create; an existing one is replaced.
         on_open: Called just before the window opens (e.g. to print instructions).
         timeout: Seconds to wait for the headless browser to hand over the cookies.
+        transport: ``"pipe"`` or ``"port"`` (see the module docstring); default
+            :func:`default_transport`.
 
     Returns:
         Netscape cookies.txt content with the ``google.com`` cookies only.
@@ -149,8 +210,9 @@ def sign_in_with_browser(
         BrowserLoginError: If the browser cannot be started, does not answer within ``timeout``,
             or the profile holds no signed-in Google session.
     """
-    if sys.platform == "win32":  # pragma: no cover - exercised on Windows only
-        raise BrowserLoginError("--browser is not supported on Windows; paste the cookies instead")
+    transport = transport or default_transport()
+    if transport not in ("pipe", "port"):
+        raise ValueError(f"unknown transport {transport!r}")
     shutil.rmtree(profile, ignore_errors=True)
     profile.mkdir(parents=True, mode=0o700)
     profile.chmod(0o700)
@@ -161,7 +223,8 @@ def sign_in_with_browser(
             window.wait()
         finally:
             _stop(window)
-        cookies = _read_cookies(browser, profile, timeout)
+        read = _read_cookies_over_pipe if transport == "pipe" else _read_cookies_over_port
+        cookies = read(browser, profile, timeout)
     finally:
         shutil.rmtree(profile, ignore_errors=True)
     google = [_as_export(c) for c in cookies if _is_google(c)]
@@ -209,7 +272,23 @@ def _stop(process: Any) -> None:
             process.wait()
 
 
-def _read_cookies(browser: Path, profile: Path, timeout: float) -> list[dict[str, Any]]:
+Call = Callable[[int, str, float], dict[str, Any]]
+
+
+def _export(call: Call, deadline: float) -> list[dict[str, Any]]:
+    """Ask for all cookies, then ask the browser to close."""
+    reply = call(1, "Storage.getCookies", deadline)
+    cookies = reply.get("cookies")
+    if not isinstance(cookies, list):
+        raise BrowserLoginError("the browser returned no cookie list")
+    try:
+        call(2, "Browser.close", time.monotonic() + 5)
+    except BrowserLoginError:
+        pass  # the cookies are read; the caller ends the browser anyway
+    return [c for c in cookies if isinstance(c, dict)]
+
+
+def _read_cookies_over_pipe(browser: Path, profile: Path, timeout: float) -> list[dict[str, Any]]:
     to_browser_r, to_browser_w = os.pipe()
     from_browser_r, from_browser_w = os.pipe()
     args = [*_profile_flags(profile), "--headless", "--remote-debugging-pipe", "about:blank"]
@@ -220,15 +299,12 @@ def _read_cookies(browser: Path, profile: Path, timeout: float) -> list[dict[str
         os.close(from_browser_w)
     deadline = time.monotonic() + timeout
     try:
-        reply = _call(to_browser_w, from_browser_r, 1, "Storage.getCookies", deadline)
-        cookies = reply.get("cookies")
-        if not isinstance(cookies, list):
-            raise BrowserLoginError("the browser returned no cookie list")
-        try:
-            _call(to_browser_w, from_browser_r, 2, "Browser.close", time.monotonic() + 5)
-        except BrowserLoginError:
-            pass  # the cookies are read; _stop below ends the browser anyway
-        return [c for c in cookies if isinstance(c, dict)]
+        return _export(
+            lambda call_id, method, until: _call(
+                to_browser_w, from_browser_r, call_id, method, until
+            ),
+            deadline,
+        )
     finally:
         os.close(to_browser_w)
         os.close(from_browser_r)
@@ -254,6 +330,148 @@ def _call(out_fd: int, in_fd: int, call_id: int, method: str, deadline: float) -
         if not chunk:
             raise BrowserLoginError(f"the browser exited before answering {method}")
         buffer += chunk
+
+
+_WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+def _read_cookies_over_port(browser: Path, profile: Path, timeout: float) -> list[dict[str, Any]]:
+    announce = profile / "DevToolsActivePort"
+    announce.unlink(missing_ok=True)
+    args = [*_profile_flags(profile), "--headless", "--remote-debugging-port=0", "about:blank"]
+    process = _start(browser, args)
+    deadline = time.monotonic() + timeout
+    try:
+        port, path = _wait_for_port(announce, process, deadline)
+        with _WebSocket(port, path, deadline) as ws:
+            return _export(ws.call, deadline)
+    finally:
+        _stop(process)
+
+
+def _wait_for_port(announce: Path, process: Any, deadline: float) -> tuple[int, str]:
+    """Read the port and endpoint path the browser writes to ``DevToolsActivePort``."""
+    while True:
+        try:
+            lines = announce.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        if len(lines) >= 2 and lines[0].strip().isdigit() and lines[1].startswith("/"):
+            return int(lines[0]), lines[1].strip()
+        if process.poll() is not None:
+            raise BrowserLoginError("the browser exited before answering Storage.getCookies")
+        if time.monotonic() >= deadline:
+            raise BrowserLoginError("the browser did not answer Storage.getCookies in time")
+        time.sleep(0.05)
+
+
+class _WebSocket:
+    """Minimal RFC 6455 client for one local DevTools connection (text frames only)."""
+
+    def __init__(self, port: int, path: str, deadline: float) -> None:
+        self._deadline = deadline
+        self._method = "Storage.getCookies"
+        try:
+            self._sock = socket.create_connection(("127.0.0.1", port), timeout=self._remaining())
+        except OSError:
+            raise BrowserLoginError("cannot connect to the browser's DevTools port") from None
+        key = base64.b64encode(os.urandom(16))
+        self._sock.sendall(
+            f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
+            f"Connection: Upgrade\r\nSec-WebSocket-Key: {key.decode()}\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n".encode()
+        )
+        response = b""
+        while b"\r\n\r\n" not in response:
+            response += self._recv(1)
+        expected = base64.b64encode(hashlib.sha1(key + _WS_GUID).digest())  # noqa: S324 - fixed by RFC 6455
+        status, *headers = response.split(b"\r\n")
+        accepted = any(
+            h.lower().startswith(b"sec-websocket-accept:")
+            and h.split(b":", 1)[1].strip() == expected
+            for h in headers
+        )
+        if b" 101 " not in status + b" " or not accepted:
+            self.close()
+            raise BrowserLoginError("the browser refused the DevTools connection")
+
+    def __enter__(self) -> _WebSocket:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._sock.close()
+
+    def _remaining(self) -> float:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise BrowserLoginError(f"the browser did not answer {self._method} in time")
+        return remaining
+
+    def _recv(self, size: int) -> bytes:
+        data = b""
+        while len(data) < size:
+            self._sock.settimeout(self._remaining())
+            try:
+                chunk = self._sock.recv(size - len(data))
+            except TimeoutError:
+                raise BrowserLoginError(
+                    f"the browser did not answer {self._method} in time"
+                ) from None
+            except OSError:
+                chunk = b""
+            if not chunk:
+                raise BrowserLoginError(f"the browser exited before answering {self._method}")
+            data += chunk
+        return data
+
+    def _send(self, text: str) -> None:
+        payload = text.encode()
+        size = len(payload)
+        if size < 126:
+            header = struct.pack("!BB", 0x81, 0x80 | size)
+        elif size < 1 << 16:
+            header = struct.pack("!BBH", 0x81, 0x80 | 126, size)
+        else:
+            header = struct.pack("!BBQ", 0x81, 0x80 | 127, size)
+        mask = os.urandom(4)
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        self._sock.sendall(header + mask + masked)
+
+    def _message(self) -> bytes:
+        """Next complete text message; control frames other than close are skipped."""
+        parts: list[bytes] = []
+        while True:
+            first, second = self._recv(2)
+            size = second & 0x7F
+            if size == 126:
+                size = struct.unpack("!H", self._recv(2))[0]
+            elif size == 127:
+                size = struct.unpack("!Q", self._recv(8))[0]
+            mask = self._recv(4) if second & 0x80 else b""
+            payload = self._recv(size) if size else b""
+            if mask:
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            opcode = first & 0x0F
+            if opcode == 0x8:
+                raise BrowserLoginError(f"the browser exited before answering {self._method}")
+            if opcode in (0x0, 0x1, 0x2):
+                parts.append(payload)
+                if first & 0x80:
+                    return b"".join(parts)
+
+    def call(self, call_id: int, method: str, deadline: float) -> dict[str, Any]:
+        """Send one DevTools command and return its result (events are skipped)."""
+        self._deadline, self._method = deadline, method
+        self._send(json.dumps({"id": call_id, "method": method}))
+        while True:
+            message = json.loads(self._message())
+            if message.get("id") == call_id:
+                if "error" in message:
+                    raise BrowserLoginError(f"the browser refused {method}")
+                return message.get("result") or {}
 
 
 def _is_google(cookie: dict[str, Any]) -> bool:

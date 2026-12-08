@@ -37,6 +37,9 @@ A browser window opens with a fresh, private profile. Sign in to Google Photos y
 for your library, then close the browser (on macOS: Cmd+Q). The tool reads the session from that
 profile and deletes the profile afterwards. Nothing is typed or clicked for you, and the window is
 an ordinary browser, not an automated one. Use `--browser-path PATH` if your browser isn't found.
+On Windows the tool looks in the usual Program Files and AppData folders. There, it reads the
+session through a random port on 127.0.0.1 that is open for a few seconds, because Windows can't
+pass the private pipe used on Linux and macOS.
 You only do this once: later commands use the stored session.
 
 The session is bound to that account. Later runs refuse to continue if the session belongs to a

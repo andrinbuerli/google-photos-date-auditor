@@ -21,3 +21,17 @@
 - Public functions and classes need docstrings that state contracts, units and errors, not the name restated.
 - Raise clear errors instead of silently falling back to defaults.
 - Do not add `noqa` or `type: ignore` without a comment explaining why.
+
+## Project notes
+
+- Entry point: `google-photos-date-auditor` (`src/google_photos_date_auditor/cli.py`); try it offline with `just demo`.
+- Configuration: Hydra composes `src/google_photos_date_auditor/configs/config.yaml` (packaged so `uv tool install` works); CLI flags override it, `--set key=value` passes Hydra overrides. Never add a config key that enables HOT mode: only the `--hot` flag may.
+- wandb is deliberately not used here: photo metadata must never leave the machine except to Google Photos itself.
+- Safety invariants (each has explicit tests; keep them green):
+  - no remote write without `--hot` (dry runs go through `ReadOnlyProvider`);
+  - `--max-changes` is enforced atomically in `executor._Budget`;
+  - remote value and filename are re-checked against the plan before every write;
+  - the journal `intent` is fsynced before every write, and every write is verified by re-reading;
+  - write errors and failed verifications stop further writes by default.
+- Google Photos access goes only through `providers/` (gpwc pinned to a commit; see `docs/provider-evaluation.md`). Tests never touch the network; live tests are opt-in (`GPDA_LIVE_TESTS=1`) and read-only.
+- Never log or print cookies, session tokens or HTTP URLs; keep `urllib3`/`requests`/`gpwc` loggers at WARNING.

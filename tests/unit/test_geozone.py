@@ -48,7 +48,7 @@ def test_machine_zone_is_only_a_valid_suggestion(monkeypatch) -> None:
     assert machine_zone() is None
 
     def broken() -> str:
-        raise tzlocal.utils.ZoneInfoNotFoundError("no zone")
+        raise LookupError("no zone")
 
     monkeypatch.setattr(tzlocal, "get_localzone_name", broken)
     assert machine_zone() is None

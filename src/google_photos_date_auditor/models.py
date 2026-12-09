@@ -174,6 +174,7 @@ class LibraryItem:
         is_archived: Whether the item is archived.
         is_video: Whether the item is a video (videos are not audited).
         is_owned: Whether the signed-in account owns the item (shared items are read-only).
+        zone: IANA zone at the photo's location (from its GPS metadata), or ``None``.
     """
 
     media_key: str
@@ -182,6 +183,7 @@ class LibraryItem:
     is_archived: bool = False
     is_video: bool = False
     is_owned: bool = True
+    zone: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,7 +203,11 @@ class ItemDetails:
 
 @dataclass(frozen=True, slots=True)
 class MediaRecord:
-    """Everything known locally about one image, as fed to the comparator."""
+    """Everything known locally about one image, as fed to the comparator.
+
+    ``zone`` is the IANA zone at the photo's location, or ``None`` when it has no location;
+    the comparator then uses the default zone.
+    """
 
     media_key: str
     dedup_key: str | None
@@ -210,6 +216,7 @@ class MediaRecord:
     url: str
     is_archived: bool = False
     is_owned: bool = True
+    zone: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

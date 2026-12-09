@@ -280,3 +280,37 @@ def test_whatsapp_proposal_is_whole_second() -> None:
     cap = CaptureTime(capture("2026-11-30T09:15:00").timestamp_ms + 123, 3600)
     result = audit("IMG-20261129-WA0015.jpg", cap)
     assert result.proposed == local(datetime(2026, 11, 29, 10, 15))
+
+
+# --- per-photo zone (from the photo's location) -----------------------------------------------
+
+NEW_YORK = ZoneInfo("America/New_York")
+
+
+def test_local_filename_is_read_in_the_photos_own_zone() -> None:
+    taken = local(datetime(2026, 7, 4, 9, 0), NEW_YORK)
+    result = audit("IMG_20260704_090000.jpg", taken, zone="America/New_York")
+    assert result.category is Category.MATCH
+    assert result.timezone_assumption is not None
+    assert "America/New_York, from the photo's location" in result.timezone_assumption
+
+
+def test_photo_zone_drives_the_proposal() -> None:
+    stored = local(datetime(2026, 7, 1, 9, 0), NEW_YORK)  # Google has the wrong day
+    result = audit("IMG_20260704_090000.jpg", stored, zone="America/New_York")
+    assert result.category is Category.DATE_MISMATCH
+    assert result.proposed == local(datetime(2026, 7, 4, 9, 0), NEW_YORK)
+    assert "America/New_York" in result.explanation
+
+
+def test_photo_without_location_uses_the_default_zone() -> None:
+    taken = local(datetime(2026, 7, 4, 9, 0))
+    result = audit("IMG_20260704_090000.jpg", taken)
+    assert result.category is Category.MATCH
+    assert result.timezone_assumption is not None
+    assert "Europe/Zurich, default" in result.timezone_assumption
+
+
+def test_unknown_photo_zone_is_a_processing_error_not_a_guess() -> None:
+    result = audit("IMG_20260704_090000.jpg", local(datetime(2026, 7, 4, 9, 0)), zone="Mars/Base")
+    assert result.category is Category.PROCESSING_ERROR

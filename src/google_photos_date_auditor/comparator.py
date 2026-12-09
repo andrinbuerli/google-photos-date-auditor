@@ -34,7 +34,8 @@ class ComparisonSettings:
     """Inputs that control comparison.
 
     Attributes:
-        timezone: Zone used to interpret local wall-clock filenames.
+        timezone: Default zone for local wall-clock filenames, used for photos without a zone
+            of their own (:attr:`.MediaRecord.zone`, from the photo's location).
         tolerance_seconds: Maximum absolute difference, in seconds, still counted as a match for
             second- and millisecond-precision filenames. Must be >= 0.
         reference_time: Aware "now" used to reject filename timestamps in the future.
@@ -123,12 +124,18 @@ def _audit(
         result = _base(record, Category.INVALID_FILENAME_DATE, outcome.explanation)
         return replace(result, convention=outcome.convention)
 
+    if record.zone is not None:
+        # An unknown name raises ZoneInfoNotFoundError: a PROCESSING_ERROR, never a guess.
+        settings = replace(settings, timezone=ZoneInfo(record.zone))
+        zone_source = "from the photo's location"
+    else:
+        zone_source = "default"
     result = replace(
         _base(record, Category.MATCH, outcome.explanation),
         convention=outcome.convention,
         confidence=outcome.confidence,
         precision=outcome.precision,
-        timezone_assumption=_assumption(outcome, settings.timezone),
+        timezone_assumption=_assumption(outcome, settings.timezone, zone_source),
         filename_time=_filename_iso(outcome),
         is_whatsapp=outcome.is_whatsapp,
     )
@@ -143,10 +150,10 @@ def _audit(
     return _compare_local(result, outcome, record.capture, settings)
 
 
-def _assumption(parsed: ParsedTimestamp, zone: ZoneInfo) -> str:
+def _assumption(parsed: ParsedTimestamp, zone: ZoneInfo, source: str) -> str:
     if parsed.basis is TimeBasis.UTC:
         return parsed.timezone_note
-    return f"{parsed.timezone_note} ({zone.key})"
+    return f"{parsed.timezone_note} ({zone.key}, {source})"
 
 
 def _filename_iso(parsed: ParsedTimestamp) -> str:

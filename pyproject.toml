@@ -20,9 +20,11 @@ dependencies = [
     "gpwc @ git+https://github.com/xob0t/google_photos_web_client@651aa268d50529cb6128c8a42c9cd4ce668f2189",
     "hydra-core>=1.3.8",
     "platformdirs>=4.14.9",
+    "timezonefinder>=9.2.0",
     "tqdm>=4.70.1",
     "typer>=0.29.3",
     "tzdata>=2026.6",
+    "tzlocal>=5.4.5",
 ]
 
 [project.scripts]

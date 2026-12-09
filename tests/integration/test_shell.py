@@ -50,6 +50,7 @@ def make_runtime(mock: MockPhotosProvider, **overrides) -> Runtime:
         "progress": False,
         "interactive": lambda: True,
         "has_display": lambda: True,
+        "ask_timezone": lambda question, suggestion: "Europe/Zurich",
     }
     values.update(overrides)
     return Runtime(**values)
@@ -222,3 +223,13 @@ def test_review_in_the_shell(mock, config_home) -> None:
     assert "  review" in result.output and "  stats" in result.output
     assert "Off by: Google time minus filename time" in result.output
     assert "mismatches from the last audit" in result.output
+
+
+def test_audit_asks_for_the_default_zone_and_enter_takes_this_machines(mock, config_home) -> None:
+    store_session(config_home / "auth")
+    runtime = make_runtime(mock, ask_timezone=None, machine_zone=lambda: "Europe/Zurich")
+    result = run(runtime, ["audit", "Nowhere/City", "", "quit"])
+    assert result.exit_code == 0, result.output
+    assert "have no location" in result.output and "[Europe/Zurich]" in result.output
+    assert "'Nowhere/City' is not a known time zone" in result.output
+    assert "Using Europe/Zurich as the default time zone." in result.output

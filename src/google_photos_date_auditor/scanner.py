@@ -97,7 +97,6 @@ class Scanner:
         store: Metadata cache.
         provider: Backend, or ``None`` for offline processing.
         registry: Filename parsers.
-        comparison: Comparison settings.
         progress: Progress bar factory.
     """
 
@@ -106,13 +105,11 @@ class Scanner:
         store: MetadataStore,
         provider: PhotosProvider | None,
         registry: ParserRegistry,
-        comparison: ComparisonSettings,
         progress: Progress,
     ) -> None:
         self._store = store
         self._provider = provider
         self._registry = registry
-        self._comparison = comparison
         self._progress = progress
 
     def _require_provider(self) -> PhotosProvider:
@@ -243,8 +240,13 @@ class Scanner:
                 "%d images returned no metadata and are reported as inaccessible", missing
             )
 
-    def process(self, scan: ScanState, options: ScanOptions) -> dict[str, int]:
-        """Classify every cached image of the scan. Returns counts per category value."""
+    def process(
+        self, scan: ScanState, options: ScanOptions, comparison: ComparisonSettings
+    ) -> dict[str, int]:
+        """Classify every cached image of the scan. Returns counts per category value.
+
+        ``comparison.timezone`` is used only for images without a zone of their own.
+        """
         total = self._store.count_images(scan.scan_id)
         prefix = self._store.get_meta(URL_PREFIX_META) or "https://photos.google.com/photo/"
         self._store.replace_results(scan.scan_id, [])
@@ -253,7 +255,7 @@ class Scanner:
             return f"{prefix}{key}"
 
         def classify(records: list[MediaRecord]) -> list[AuditResult]:
-            return [audit_record(r, self._registry, self._comparison) for r in records]
+            return [audit_record(r, self._registry, comparison) for r in records]
 
         mismatches = errors = 0
         workers = options.num_workers

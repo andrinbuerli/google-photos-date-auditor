@@ -17,7 +17,7 @@ def whatsapp_parser() -> RegexParser:
         basis=TimeBasis.LOCAL,
         confidence=Confidence.MEDIUM,
         timezone_note=(
-            "calendar date in the configured local timezone; the date may be when the image "
+            "calendar date in local time; the date may be when the image "
             "was received or saved in WhatsApp, not when it was taken"
         ),
         description="WhatsApp filename (date only; may be the received/saved date)",

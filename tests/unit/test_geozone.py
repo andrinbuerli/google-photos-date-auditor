@@ -35,3 +35,20 @@ def test_latitude_longitude_degrees_give_the_iana_zone(coordinates, zone) -> Non
 )
 def test_anything_else_has_no_zone(coordinates) -> None:
     assert zone_for_coordinates(coordinates) is None
+
+
+def test_machine_zone_is_only_a_valid_suggestion(monkeypatch) -> None:
+    import tzlocal
+
+    from google_photos_date_auditor.geozone import machine_zone
+
+    monkeypatch.setattr(tzlocal, "get_localzone_name", lambda: "Asia/Tokyo")
+    assert machine_zone() == "Asia/Tokyo"
+    monkeypatch.setattr(tzlocal, "get_localzone_name", lambda: "Bogus/Zone")
+    assert machine_zone() is None
+
+    def broken() -> str:
+        raise tzlocal.utils.ZoneInfoNotFoundError("no zone")
+
+    monkeypatch.setattr(tzlocal, "get_localzone_name", broken)
+    assert machine_zone() is None

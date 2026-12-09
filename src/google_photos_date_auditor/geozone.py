@@ -10,7 +10,9 @@ from __future__ import annotations
 import math
 import threading
 from typing import Any
+from zoneinfo import ZoneInfo
 
+import tzlocal
 from timezonefinder import TimezoneFinder
 
 _finder: TimezoneFinder | None = None
@@ -42,3 +44,19 @@ def zone_for_coordinates(coordinates: Any) -> str | None:
         if _finder is None:
             _finder = TimezoneFinder()
         return _finder.timezone_at(lat=latitude, lng=longitude)
+
+
+def machine_zone() -> str | None:
+    """IANA name of this machine's zone (from ``TZ`` or the system setting), or ``None``.
+
+    Only a suggestion for the person to confirm; never used without asking. ``None`` when the
+    zone cannot be determined or is not a known IANA name.
+    """
+    try:
+        name = tzlocal.get_localzone_name()
+        if not name:
+            return None
+        ZoneInfo(name)
+    except Exception:  # noqa: BLE001 - any failure only means there is no suggestion
+        return None
+    return name

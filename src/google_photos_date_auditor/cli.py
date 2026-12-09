@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import typer
 from tqdm import tqdm
@@ -32,6 +33,7 @@ from google_photos_date_auditor.executor import (
     Outcome,
     execute_mutations,
 )
+from google_photos_date_auditor.geozone import machine_zone
 from google_photos_date_auditor.journal import (
     JournalError,
     MutationJournal,
@@ -258,6 +260,10 @@ class Runtime:
         progress: Whether to show progress bars.
         interactive: Whether a person is at a terminal (decides what no arguments do).
         read_line: Prompts for and returns one line of input (the shell's reader).
+        ask_timezone: Asks the person for the default zone (question, suggested zone or
+            ``None``) and returns a valid IANA name; only called when ``interactive()``.
+            ``None`` asks through ``read_line``.
+        machine_zone: This machine's IANA zone, suggested as the default, or ``None``.
         stop_requested: Whether SIGTERM/SIGHUP arrived (ends the shell).
     """
 
@@ -285,6 +291,8 @@ class Runtime:
         default=lambda: sys.stdin.isatty() and sys.stdout.isatty()
     )
     read_line: Callable[[str], str] = input
+    ask_timezone: Callable[[str, str | None], str] | None = None
+    machine_zone: Callable[[], str | None] = machine_zone
     stop_requested: Callable[[], bool] = field(default=lambda: _signal_received is not None)
 
 
@@ -741,9 +749,7 @@ def count(
         progress = Progress(runtime.progress and not no_progress)
         provider = None if offline else _provider(runtime, config, hot=False)
         with MetadataStore(config.output_dir / METADATA_DB) as store:
-            scanner = Scanner(
-                store, provider, default_registry(), _comparison(config, runtime), progress
-            )
+            scanner = Scanner(store, provider, default_registry(), progress)
             if offline:
                 scan = store.latest_scan()
                 if scan is None:
@@ -773,9 +779,54 @@ def count(
     _guard(body)
 
 
+def _prompt_timezone(read_line: Callable[[str], str], question: str, suggestion: str | None) -> str:
+    """Ask until the answer is a known IANA zone name; Enter takes ``suggestion``.
+
+    Raises:
+        ConfigError: If input ends (EOF) before a valid answer.
+    """
+    prompt = f"{question} [{suggestion}]: " if suggestion else f"{question}: "
+    while True:
+        try:
+            name = read_line(prompt).strip() or (suggestion or "")
+        except EOFError:
+            raise ConfigError("no time zone was given; pass --timezone ZONE") from None
+        try:
+            if name:
+                ZoneInfo(name)
+                return name
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+        typer.secho(
+            f"{name!r} is not a known time zone; use an IANA name such as Europe/Zurich",
+            fg=typer.colors.RED,
+            err=True,
+        )
+
+
+def _choose_default_zone(runtime: Runtime, config: AppConfig, reason: str) -> AppConfig:
+    """Ask for the default zone and return the config with it set.
+
+    Raises:
+        ConfigError: Without a terminal to ask at; the message says how to pass --timezone.
+    """
+    suggestion = runtime.machine_zone()
+    if not runtime.interactive():
+        hint = f" (this machine is in {suggestion})" if suggestion else ""
+        raise ConfigError(f"{reason}, and no default timezone is set; pass --timezone ZONE{hint}")
+    question = f"{reason}. Time zone to read their filename times in (IANA name)"
+    if runtime.ask_timezone is not None:
+        answer = runtime.ask_timezone(question, suggestion)
+    else:
+        answer = _prompt_timezone(runtime.read_line, question, suggestion)
+    config = config.with_overrides(timezone=answer)
+    typer.echo(f"Using {config.timezone} as the default time zone.")
+    return config
+
+
 def _comparison(config: AppConfig, runtime: Runtime) -> ComparisonSettings:
     return ComparisonSettings(
-        timezone=config.zone(),
+        timezone=config.zone() if config.timezone is not None else None,
         tolerance_seconds=config.tolerance_seconds,
         reference_time=runtime.now(),
     )
@@ -872,6 +923,10 @@ def scan(
         out = config.output_dir
         _setup_logging(out, verbose)
         logger.info("scan started in %s mode (version %s)", mode, __version__)
+        if config.timezone is None and (from_date or to_date):
+            config = _choose_default_zone(
+                runtime, config, "--from-date/--to-date and photos without a location need a zone"
+            )
         scope = ScanScope(
             from_ms=_local_midnight(from_date.date(), config) if from_date else None,
             to_ms=(
@@ -893,13 +948,16 @@ def scan(
         progress = Progress(runtime.progress and not no_progress)
         policy = EligibilityPolicy(config.include_uncertain)
         with MetadataStore(out / METADATA_DB) as store:
-            scanner = Scanner(
-                store, provider, default_registry(), _comparison(config, runtime), progress
-            )
+            scanner = Scanner(store, provider, default_registry(), progress)
             state = scanner.prepare(options)
             scanner.enumerate(state)
             scanner.fetch_details(state, options)
-            categories = scanner.process(state, options)
+            without_zone = store.count_without_zone(state.scan_id)
+            if config.timezone is None and without_zone:
+                config = _choose_default_zone(
+                    runtime, config, f"{without_zone} photos have no location"
+                )
+            categories = scanner.process(state, options, _comparison(config, runtime))
             state = store.latest_scan() or state
             counts = store.counts(state.scan_id)
             detail_counts = store.detail_counts(state.scan_id)

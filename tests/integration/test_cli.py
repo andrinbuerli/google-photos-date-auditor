@@ -34,7 +34,14 @@ def mock() -> MockPhotosProvider:
 
 @pytest.fixture
 def runtime(mock: MockPhotosProvider) -> Runtime:
-    return Runtime(provider_factory=lambda config: mock, now=lambda: NOW, progress=False)
+    # A person at the terminal who answers the default-zone question with Europe/Zurich.
+    return Runtime(
+        provider_factory=lambda config: mock,
+        now=lambda: NOW,
+        progress=False,
+        interactive=lambda: True,
+        ask_timezone=lambda question, suggestion: "Europe/Zurich",
+    )
 
 
 def invoke(runtime: Runtime, *args: str):
@@ -483,7 +490,9 @@ def test_mock_provider_from_config(tmp_path: Path) -> None:
     runtime = Runtime(now=lambda: NOW, progress=False)
     out = tmp_path / "out"
     args = ["--set", "provider=mock", "--set", f"mock_library={copy}", "--output-dir", str(out)]
-    result = invoke(runtime, "scan", "--hot", "--max-changes", "1", *args)
+    result = invoke(
+        runtime, "scan", "--hot", "--max-changes", "1", "--timezone", "Europe/Zurich", *args
+    )
     assert result.exit_code == 0, result.output
     assert json.loads((out / "summary.json").read_text())["applied_corrections"] == 1
     rollback = invoke(
@@ -691,3 +700,82 @@ def test_apply_with_a_category_writes_only_that_category(runtime, mock, tmp_path
     hot = invoke(runtime, "apply", "date-mismatch", "--hot", "--output-dir", str(tmp_path))
     assert hot.exit_code == 0, hot.output
     assert {call[0] for call in mock.write_calls} == dates
+
+
+# --- default zone for photos without a location ------------------------------------------------
+
+
+class Asker:
+    def __init__(self, answer: str) -> None:
+        self.answer = answer
+        self.questions: list[tuple[str, str | None]] = []
+
+    def __call__(self, question: str, suggestion: str | None) -> str:
+        self.questions.append((question, suggestion))
+        return self.answer
+
+
+def zone_runtime(mock, asker=None, interactive=True) -> Runtime:
+    return Runtime(
+        provider_factory=lambda config: mock,
+        now=lambda: NOW,
+        progress=False,
+        interactive=lambda: interactive,
+        ask_timezone=asker or Asker("Europe/Zurich"),
+        machine_zone=lambda: "Asia/Tokyo",
+    )
+
+
+def test_scan_asks_once_for_the_zone_of_photos_without_a_location(mock, tmp_path: Path) -> None:
+    asker = Asker("America/New_York")
+    result = scan(zone_runtime(mock, asker), tmp_path)
+    assert result.exit_code == 0, result.output
+    assert len(asker.questions) == 1
+    question, suggestion = asker.questions[0]
+    assert suggestion == "Asia/Tokyo"  # this machine's zone
+    assert "have no location" in question
+    assert json.loads((tmp_path / "summary.json").read_text())["timezone"] == "America/New_York"
+    plan = json.loads((tmp_path / "change_plan.json").read_text())
+    assert plan["settings"]["timezone"] == "America/New_York"
+    rows = list(csv.DictReader((tmp_path / "all_results.csv").open()))
+    local = [r for r in rows if r["filename"] == "IMG_20261127_101500.jpg"][0]
+    assert "America/New_York, default" in local["timezone_assumption"]
+
+
+def test_scan_with_timezone_flag_does_not_ask(mock, tmp_path: Path) -> None:
+    asker = Asker("America/New_York")
+    result = scan(zone_runtime(mock, asker), tmp_path, "--timezone", "Europe/Zurich")
+    assert result.exit_code == 0, result.output
+    assert asker.questions == []
+
+
+def test_scan_does_not_ask_when_every_photo_has_a_location(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    located = [replace(i, coordinates=(47.37, 8.54)) for i in sample_items()]
+    asker = Asker("America/New_York")
+    runtime = zone_runtime(MockPhotosProvider(located, page_size=3), asker)
+    result = scan(runtime, tmp_path)
+    assert result.exit_code == 0, result.output
+    assert asker.questions == []
+    rows = list(csv.DictReader((tmp_path / "all_results.csv").open()))
+    local = [r for r in rows if r["filename"] == "IMG_20261128_142341.jpg"][0]
+    assert local["category"] == "MATCH"
+    assert "Europe/Zurich, from the photo's location" in local["timezone_assumption"]
+
+
+def test_scan_without_a_terminal_stops_instead_of_guessing(mock, tmp_path: Path) -> None:
+    asker = Asker("America/New_York")
+    result = scan(zone_runtime(mock, asker, interactive=False), tmp_path)
+    assert result.exit_code == 2
+    assert asker.questions == []
+    assert "--timezone" in result.output and "Asia/Tokyo" in result.output
+    assert not (tmp_path / "change_plan.json").exists()
+
+
+def test_scan_date_range_asks_up_front_and_reuses_the_answer(mock, tmp_path: Path) -> None:
+    asker = Asker("Europe/Zurich")
+    result = scan(zone_runtime(mock, asker), tmp_path, "--from-date", "2026-11-20")
+    assert result.exit_code == 0, result.output
+    assert len(asker.questions) == 1
+    assert "--from-date" in asker.questions[0][0]

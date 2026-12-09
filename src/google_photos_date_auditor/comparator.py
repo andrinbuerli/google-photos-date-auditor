@@ -35,13 +35,14 @@ class ComparisonSettings:
 
     Attributes:
         timezone: Default zone for local wall-clock filenames, used for photos without a zone
-            of their own (:attr:`.MediaRecord.zone`, from the photo's location).
+            of their own (:attr:`.MediaRecord.zone`, from the photo's location). ``None``
+            when no default was chosen: such photos then become ``PROCESSING_ERROR``.
         tolerance_seconds: Maximum absolute difference, in seconds, still counted as a match for
             second- and millisecond-precision filenames. Must be >= 0.
         reference_time: Aware "now" used to reject filename timestamps in the future.
     """
 
-    timezone: ZoneInfo
+    timezone: ZoneInfo | None
     tolerance_seconds: float
     reference_time: datetime
 
@@ -126,28 +127,31 @@ def _audit(
 
     if record.zone is not None:
         # An unknown name raises ZoneInfoNotFoundError: a PROCESSING_ERROR, never a guess.
-        settings = replace(settings, timezone=ZoneInfo(record.zone))
+        zone = ZoneInfo(record.zone)
         zone_source = "from the photo's location"
-    else:
+    elif settings.timezone is not None:
+        zone = settings.timezone
         zone_source = "default"
+    else:
+        raise ValueError("the photo has no location and no default timezone was chosen")
     result = replace(
         _base(record, Category.MATCH, outcome.explanation),
         convention=outcome.convention,
         confidence=outcome.confidence,
         precision=outcome.precision,
-        timezone_assumption=_assumption(outcome, settings.timezone, zone_source),
+        timezone_assumption=_assumption(outcome, zone, zone_source),
         filename_time=_filename_iso(outcome),
         is_whatsapp=outcome.is_whatsapp,
     )
-    future = _future_problem(outcome, settings)
+    future = _future_problem(outcome, settings, zone)
     if future:
         return replace(result, category=Category.INVALID_FILENAME_DATE, explanation=future)
 
     if outcome.precision is Precision.DAY:
-        return _compare_date(result, outcome, record.capture, settings)
+        return _compare_date(result, outcome, record.capture, settings, zone)
     if outcome.basis is TimeBasis.UTC:
-        return _compare_utc(result, outcome, record.capture, settings)
-    return _compare_local(result, outcome, record.capture, settings)
+        return _compare_utc(result, outcome, record.capture, settings, zone)
+    return _compare_local(result, outcome, record.capture, settings, zone)
 
 
 def _assumption(parsed: ParsedTimestamp, zone: ZoneInfo, source: str) -> str:
@@ -165,12 +169,14 @@ def _filename_iso(parsed: ParsedTimestamp) -> str:
     return parsed.wall_time.isoformat(timespec=spec)
 
 
-def _future_problem(parsed: ParsedTimestamp, settings: ComparisonSettings) -> str | None:
+def _future_problem(
+    parsed: ParsedTimestamp, settings: ComparisonSettings, zone: ZoneInfo
+) -> str | None:
     limit = settings.reference_time + FUTURE_SKEW
     if parsed.basis is TimeBasis.UTC:
         future = parsed.wall_time.replace(tzinfo=UTC) > limit
     else:
-        local_limit = limit.astimezone(settings.timezone).replace(tzinfo=None)
+        local_limit = limit.astimezone(zone).replace(tzinfo=None)
         if parsed.precision is Precision.DAY:
             future = parsed.wall_time.date() > local_limit.date()
         else:
@@ -231,7 +237,11 @@ def _mismatch(
 
 
 def _compare_utc(
-    result: AuditResult, parsed: ParsedTimestamp, capture: CaptureTime, settings: ComparisonSettings
+    result: AuditResult,
+    parsed: ParsedTimestamp,
+    capture: CaptureTime,
+    settings: ComparisonSettings,
+    zone: ZoneInfo,
 ) -> AuditResult:
     file_instant = parsed.wall_time.replace(tzinfo=UTC)
     difference = (capture.utc - file_instant).total_seconds()
@@ -241,7 +251,7 @@ def _compare_utc(
             difference_seconds=difference,
             explanation=f"{parsed.explanation}; matches Google Photos within tolerance",
         )
-    display = _display_zone(capture, settings.timezone)
+    display = _display_zone(capture, zone)
     google_wall = capture.utc.astimezone(display).replace(tzinfo=None)
     file_wall = file_instant.astimezone(display).replace(tzinfo=None)
     category = _classify(google_wall, file_wall, settings.tolerance_seconds)
@@ -250,10 +260,10 @@ def _compare_utc(
         offset = capture.offset_seconds
         offset_note = "keeping the stored offset"
     else:
-        utcoffset = target.astimezone(settings.timezone).utcoffset()
+        utcoffset = target.astimezone(zone).utcoffset()
         assert utcoffset is not None  # ZoneInfo always yields an offset for aware datetimes
         offset = int(utcoffset.total_seconds())
-        offset_note = f"using the {settings.timezone.key} offset"
+        offset_note = f"using the {zone.key} offset"
     proposed = CaptureTime.from_datetime(target.astimezone(timezone(timedelta(seconds=offset))))
     explanation = (
         f"{parsed.explanation}; Google Photos differs by {difference:+.0f}s; "
@@ -263,7 +273,11 @@ def _compare_utc(
 
 
 def _compare_local(
-    result: AuditResult, parsed: ParsedTimestamp, capture: CaptureTime, settings: ComparisonSettings
+    result: AuditResult,
+    parsed: ParsedTimestamp,
+    capture: CaptureTime,
+    settings: ComparisonSettings,
+    zone: ZoneInfo,
 ) -> AuditResult:
     tolerance = settings.tolerance_seconds
     wall = parsed.wall_time
@@ -277,8 +291,8 @@ def _compare_local(
                 explanation=f"{parsed.explanation}; matches the item's stored offset wall clock",
             )
 
-    zone_key = settings.timezone.key
-    resolution = resolve_local(wall, settings.timezone)
+    zone_key = zone.key
+    resolution = resolve_local(wall, zone)
     for instant in resolution.instants:
         difference = (capture.utc - instant).total_seconds()
         if abs(difference) <= tolerance:
@@ -309,7 +323,7 @@ def _compare_local(
         )
     instant = resolution.instants[0]
     difference = (capture.utc - instant).total_seconds()
-    if not _stored_offset_is_configured_zone(capture, settings.timezone):
+    if not _stored_offset_is_configured_zone(capture, zone):
         return _mismatch(
             result,
             Category.AMBIGUOUS_TIMEZONE,
@@ -318,7 +332,7 @@ def _compare_local(
             difference,
             None,
         )
-    google_wall = capture.utc.astimezone(settings.timezone).replace(tzinfo=None)
+    google_wall = capture.utc.astimezone(zone).replace(tzinfo=None)
     category = _classify(google_wall, wall, tolerance)
     explanation = (
         f"{parsed.explanation}; Google Photos differs by {difference:+.0f}s; "
@@ -328,9 +342,12 @@ def _compare_local(
 
 
 def _compare_date(
-    result: AuditResult, parsed: ParsedTimestamp, capture: CaptureTime, settings: ComparisonSettings
+    result: AuditResult,
+    parsed: ParsedTimestamp,
+    capture: CaptureTime,
+    settings: ComparisonSettings,
+    zone: ZoneInfo,
 ) -> AuditResult:
-    zone = settings.timezone
     display = _display_zone(capture, zone)
     google_local = capture.utc.astimezone(display)
     file_date: date = parsed.wall_time.date()

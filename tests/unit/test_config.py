@@ -7,13 +7,14 @@ from google_photos_date_auditor.config import ConfigError, load_config
 
 def test_defaults() -> None:
     config = load_config()
-    assert config.timezone == "Europe/Zurich"
+    assert config.timezone is None  # asked for during the audit
     assert config.tolerance_seconds == 2.0
     assert config.num_workers == 8
     assert config.num_write_workers == 1
     assert config.output_dir == Path("photo_audit")
     assert not config.include_uncertain
-    assert config.zone().key == "Europe/Zurich"
+    with pytest.raises(ConfigError, match="--timezone"):
+        config.zone()
 
 
 def test_config_has_no_hot_switch() -> None:
@@ -29,7 +30,9 @@ def test_hydra_overrides() -> None:
 
 
 def test_cli_overrides_take_precedence() -> None:
-    config = load_config(["num_workers=3"]).with_overrides(num_workers=5, timezone=None)
+    config = load_config(["num_workers=3", "timezone=Europe/Zurich"]).with_overrides(
+        num_workers=5, timezone=None
+    )
     assert config.num_workers == 5
     assert config.timezone == "Europe/Zurich"
 

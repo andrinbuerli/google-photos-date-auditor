@@ -30,7 +30,7 @@ class ConfigError(ValueError):
 class AppConfig:
     """Validated settings. See ``configs/config.yaml`` for descriptions and units."""
 
-    timezone: str
+    timezone: str | None
     tolerance_seconds: float
     num_workers: int
     num_download_workers: int
@@ -51,11 +51,14 @@ class AppConfig:
     remote_port: int
 
     def zone(self) -> ZoneInfo:
-        """The configured timezone.
+        """The configured default zone (for photos without a location).
 
         Raises:
-            ConfigError: If the name is not a known IANA zone.
+            ConfigError: If none is set (``timezone: null``) or the name is not a known IANA
+                zone.
         """
+        if self.timezone is None:
+            raise ConfigError("no default timezone is set; pass --timezone ZONE")
         try:
             return ZoneInfo(self.timezone)
         except (ZoneInfoNotFoundError, ValueError) as exc:
@@ -85,7 +88,8 @@ class AppConfig:
         Raises:
             ConfigError: On the first invalid value.
         """
-        self.zone()
+        if self.timezone is not None:
+            self.zone()
         positive_ints = (
             "num_workers",
             "num_download_workers",
@@ -135,7 +139,7 @@ def load_config(overrides: Sequence[str] = ()) -> AppConfig:
     data = {str(key): value for key, value in raw.items()}
     try:
         config = AppConfig(
-            timezone=str(data["timezone"]),
+            timezone=None if data["timezone"] is None else str(data["timezone"]),
             tolerance_seconds=float(data["tolerance_seconds"]),
             num_workers=int(data["num_workers"]),
             num_download_workers=int(data["num_download_workers"]),

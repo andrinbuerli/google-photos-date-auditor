@@ -3,8 +3,10 @@
 # (e.g. --timezone) or with a Hydra override (e.g. --set requests_per_second=1).
 # There is deliberately no setting for HOT mode: it is only enabled by the --hot flag.
 
-# Zone used to interpret local wall-clock filenames (IANA name).
-timezone: Europe/Zurich
+# Zone for local wall-clock filenames of photos without a location (IANA name, e.g.
+# Europe/Zurich). Photos with a location always use the zone there. null: 'scan' asks when
+# needed, suggesting this machine's zone (and stops with an error when there is no terminal).
+timezone: null
 # Differences up to this many seconds count as a match.
 tolerance_seconds: 2.0
 # Threads that parse and compare cached metadata.

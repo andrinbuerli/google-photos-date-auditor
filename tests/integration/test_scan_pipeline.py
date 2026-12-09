@@ -25,7 +25,7 @@ COMPARISON = ComparisonSettings(ZoneInfo("Europe/Zurich"), 2.0, datetime(2026, 1
 
 
 def scanner(store, provider) -> Scanner:
-    return Scanner(store, provider, default_registry(), COMPARISON, Progress(enabled=False))
+    return Scanner(store, provider, default_registry(), Progress(enabled=False))
 
 
 def full_scan(store, provider, options: ScanOptions) -> dict[str, int]:
@@ -33,7 +33,7 @@ def full_scan(store, provider, options: ScanOptions) -> dict[str, int]:
     scan = s.prepare(options)
     s.enumerate(scan)
     s.fetch_details(scan, options)
-    return s.process(scan, options)
+    return s.process(scan, options, COMPARISON)
 
 
 def big_library(n: int) -> list[MockItem]:

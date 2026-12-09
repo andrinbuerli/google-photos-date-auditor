@@ -18,7 +18,7 @@ from google_photos_date_auditor.parsers.base import (
 
 _DATE = r"(?P<year>\d{4})(?P<month>\d{2})(?P<day>\d{2})"
 _TIME = r"(?P<hour>\d{2})(?P<minute>\d{2})(?P<second>\d{2})"
-_LOCAL_NOTE = "local wall-clock time, interpreted in the configured timezone"
+_LOCAL_NOTE = "local wall-clock time"
 
 
 def camera_parser(

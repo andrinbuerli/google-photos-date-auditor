@@ -220,12 +220,12 @@ class Summary:
                 Category.DATE_MISMATCH,
                 Category.TIME_MISMATCH,
                 Category.DATE_AND_TIME_MISMATCH,
+                Category.LOW_CONFIDENCE,
                 Category.AMBIGUOUS_TIMEZONE,
             ):
                 add(f"  {category.value}", c[category.value])
             add("Unrecognized filenames", c[Category.UNRECOGNIZED_FILENAME.value])
             add("Invalid filename dates", c[Category.INVALID_FILENAME_DATE.value])
-            add("Low-confidence results", c[Category.LOW_CONFIDENCE.value])
             add("Missing metadata", c[Category.MISSING_METADATA.value])
             add("Processing errors", c[Category.PROCESSING_ERROR.value])
         add("Proposed corrections", self.proposed_corrections)

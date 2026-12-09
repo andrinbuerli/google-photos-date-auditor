@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from google_photos_date_auditor.geozone import zone_for_coordinates
 from google_photos_date_auditor.models import CaptureTime, ItemDetails, LibraryItem
 from google_photos_date_auditor.providers.base import (
     LibraryPage,
@@ -35,6 +36,7 @@ class MockItem:
         is_owned: Ownership flag.
         inaccessible: If true, detail lookups omit this item.
         dedup_key: Mutation identifier; defaults to ``"dedup-" + media_key``.
+        coordinates: ``[latitude, longitude]`` of the photo, listed as its zone, or ``None``.
     """
 
     media_key: str
@@ -45,6 +47,7 @@ class MockItem:
     is_owned: bool = True
     inaccessible: bool = False
     dedup_key: str | None = None
+    coordinates: tuple[float, float] | None = None
 
     @property
     def effective_dedup_key(self) -> str:
@@ -156,6 +159,7 @@ class MockPhotosProvider(PhotosProvider):
                 is_archived=i.is_archived,
                 is_video=i.is_video,
                 is_owned=i.is_owned,
+                zone=zone_for_coordinates(i.coordinates),
             )
             for i in chunk
         )
@@ -215,6 +219,8 @@ class MockPhotosProvider(PhotosProvider):
             ):
                 if value != default:
                     raw[name] = value
+            if item.coordinates is not None:
+                raw["coordinates"] = list(item.coordinates)
             items.append(raw)
         data = {"account": self._account, "page_size": self._page_size, "items": items}
         temporary = path.with_suffix(".tmp")
@@ -231,7 +237,8 @@ class MockPhotosProvider(PhotosProvider):
 
         The file holds ``{"account": str, "page_size": int, "items": [...]}`` where each item has
         ``media_key``, ``filename`` and ``captured`` (ISO 8601 with offset, or null) and optional
-        ``archived``, ``video``, ``owned`` and ``inaccessible`` flags.
+        ``archived``, ``video``, ``owned`` and ``inaccessible`` flags and ``coordinates``
+        (``[latitude, longitude]``).
 
         Raises:
             ValueError: If the file is malformed.
@@ -255,6 +262,7 @@ class MockPhotosProvider(PhotosProvider):
                     is_video=bool(raw.get("video", False)),
                     is_owned=bool(raw.get("owned", True)),
                     inaccessible=bool(raw.get("inaccessible", False)),
+                    coordinates=_coordinates(raw),
                 )
             )
         provider = cls(
@@ -265,3 +273,12 @@ class MockPhotosProvider(PhotosProvider):
         if persist:
             provider.persist_path = path
         return provider
+
+
+def _coordinates(raw: dict[str, Any]) -> tuple[float, float] | None:
+    value = raw.get("coordinates")
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) != 2:
+        raise ValueError(f"{raw.get('media_key')}: 'coordinates' must be [latitude, longitude]")
+    return float(value[0]), float(value[1])

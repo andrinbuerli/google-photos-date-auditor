@@ -155,3 +155,36 @@ def test_newer_schema_is_rejected(tmp_path: Path) -> None:
         s.set_meta("schema_version", "999")
     with pytest.raises(StorageError, match="schema"):
         MetadataStore(path)
+
+
+def test_zone_is_cached_and_counted(store: MetadataStore) -> None:
+    scan = store.start_scan(ScanScope(), account="a@example.com", provider="mock")
+    store.record_page(
+        scan.scan_id,
+        [item("a", zone="America/New_York"), item("b"), item("v", is_video=True)],
+        None,
+        complete=True,
+    )
+    records = {r.media_key: r for chunk in store.iter_records(scan.scan_id, str, 10) for r in chunk}
+    assert records["a"].zone == "America/New_York" and records["b"].zone is None
+    assert store.count_without_zone(scan.scan_id) == 1  # videos are not audited
+
+
+def test_version_1_cache_gains_a_zone_column(tmp_path: Path) -> None:
+    import sqlite3
+
+    path = tmp_path / "m.sqlite"
+    with MetadataStore(path) as s:
+        scan = s.start_scan(ScanScope(), account="a@example.com", provider="mock")
+        s.record_page(scan.scan_id, [item("a")], None, complete=True)
+    db = sqlite3.connect(path)
+    with db:
+        db.execute("ALTER TABLE items DROP COLUMN zone")
+        db.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
+    db.close()
+    with MetadataStore(path) as s:
+        assert s.get_meta("schema_version") == "2"
+        records = [r for chunk in s.iter_records(scan.scan_id, str, 10) for r in chunk]
+        assert [r.zone for r in records] == [None]
+        s.record_page(scan.scan_id, [item("a", zone="Europe/Paris")], None, complete=True)
+        assert s.count_without_zone(scan.scan_id) == 0

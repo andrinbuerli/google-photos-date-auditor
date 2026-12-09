@@ -26,7 +26,7 @@ from google_photos_date_auditor.models import (
 )
 from google_photos_date_auditor.providers.base import PageCursor
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS items (
     is_owned INTEGER NOT NULL,
     filename TEXT,
     details_status TEXT NOT NULL,
-    scan_id INTEGER NOT NULL
+    scan_id INTEGER NOT NULL,
+    zone TEXT
 );
 CREATE INDEX IF NOT EXISTS items_scan ON items (scan_id, is_video, details_status, media_key);
 CREATE TABLE IF NOT EXISTS results (
@@ -137,6 +138,11 @@ class MetadataStore:
         self._db.executescript(_SCHEMA)
         version = self.get_meta("schema_version")
         if version is None:
+            self.set_meta("schema_version", str(SCHEMA_VERSION))
+        elif int(version) == 1:
+            # Version 2 adds each item's zone; old rows get it when the library is listed again.
+            with self._db:
+                self._db.execute("ALTER TABLE items ADD COLUMN zone TEXT")
             self.set_meta("schema_version", str(SCHEMA_VERSION))
         elif int(version) > SCHEMA_VERSION:
             self._db.close()
@@ -228,14 +234,15 @@ class MetadataStore:
                 int(i.is_video),
                 int(i.is_owned),
                 scan_id,
+                i.zone,
             )
             for i in items
         ]
         with self._db:
             self._db.executemany(
                 "INSERT INTO items (media_key, dedup_key, timestamp_ms, offset_s, is_archived, "
-                "is_video, is_owned, scan_id, details_status) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending') "
+                "is_video, is_owned, scan_id, zone, details_status) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending') "
                 "ON CONFLICT(media_key) DO UPDATE SET "
                 "details_status = CASE WHEN items.details_status = 'ok' "
                 "  AND items.timestamp_ms IS excluded.timestamp_ms "
@@ -243,7 +250,7 @@ class MetadataStore:
                 "dedup_key = excluded.dedup_key, timestamp_ms = excluded.timestamp_ms, "
                 "offset_s = excluded.offset_s, is_archived = excluded.is_archived, "
                 "is_video = excluded.is_video, is_owned = excluded.is_owned, "
-                "scan_id = excluded.scan_id",
+                "scan_id = excluded.scan_id, zone = excluded.zone",
                 rows,
             )
             self._db.execute(
@@ -274,6 +281,14 @@ class MetadataStore:
         ).fetchone()
         keys = ("images", "videos", "archived", "not_owned")
         return {key: int(value or 0) for key, value in zip(keys, row, strict=True)}
+
+    def count_without_zone(self, scan_id: int) -> int:
+        """Images (not videos) of this scan with no zone of their own (no usable location)."""
+        row = self._db.execute(
+            "SELECT COUNT(*) FROM items WHERE scan_id = ? AND is_video = 0 AND zone IS NULL",
+            (scan_id,),
+        ).fetchone()
+        return int(row[0])
 
     def pending_detail_keys(self, scan_id: int, after: str | None, limit: int) -> list[str]:
         """Up to ``limit`` image keys needing details, ordered, strictly after ``after``."""
@@ -332,7 +347,7 @@ class MetadataStore:
         while True:
             rows = self._db.execute(
                 "SELECT media_key, dedup_key, filename, timestamp_ms, offset_s, is_archived, "
-                "is_owned FROM items WHERE scan_id = ? AND is_video = 0 AND media_key > ? "
+                "is_owned, zone FROM items WHERE scan_id = ? AND is_video = 0 AND media_key > ? "
                 "ORDER BY media_key LIMIT ?",
                 (scan_id, after, chunk_size),
             ).fetchall()
@@ -347,6 +362,7 @@ class MetadataStore:
                     url=url_for(row[0]),
                     is_archived=bool(row[5]),
                     is_owned=bool(row[6]),
+                    zone=row[7],
                 )
                 for row in rows
             ]

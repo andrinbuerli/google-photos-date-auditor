@@ -36,6 +36,7 @@ from typing import Any
 import requests
 from requests.adapters import HTTPAdapter
 
+from google_photos_date_auditor.geozone import zone_for_coordinates
 from google_photos_date_auditor.models import CaptureTime, ItemDetails, LibraryItem
 from google_photos_date_auditor.providers.base import (
     AuthenticationError,
@@ -258,6 +259,7 @@ class GooglePhotosProvider(PhotosProvider):
                 is_archived=bool(raw.is_archived),
                 is_video=raw.video_duration is not None,
                 is_owned=bool(raw.is_owned),
+                zone=zone_for_coordinates(getattr(raw.geo_location, "coordinates", None)),
             )
             for raw in raw_items
             if isinstance(raw.media_key, str)

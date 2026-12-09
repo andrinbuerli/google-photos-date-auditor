@@ -218,3 +218,33 @@ def test_mock_rejects_duplicate_keys() -> None:
     item = MockItem("a", "x.jpg", None)
     with pytest.raises(ValueError):
         MockPhotosProvider([item, item])
+
+
+def test_mock_items_with_coordinates_list_their_zone(tmp_path) -> None:
+    import json
+
+    path = tmp_path / "library.json"
+    path.write_text(
+        json.dumps(
+            {
+                "items": [
+                    {
+                        "media_key": "ny",
+                        "filename": "IMG_20260704_090000.jpg",
+                        "captured": "2026-07-04T09:00:00-04:00",
+                        "coordinates": [40.71, -74.0],
+                    },
+                    {
+                        "media_key": "plain",
+                        "filename": "IMG_20260704_090000.jpg",
+                        "captured": "2026-07-04T09:00:00+02:00",
+                    },
+                ]
+            }
+        )
+    )
+    provider = MockPhotosProvider.from_json_file(path, persist=True)
+    zones = {i.media_key: i.zone for i in provider.list_library_page(PageCursor()).items}
+    assert zones == {"ny": "America/New_York", "plain": None}
+    provider._save(path)  # round-trips the location
+    assert json.loads(path.read_text())["items"][0]["coordinates"] == [40.71, -74.0]

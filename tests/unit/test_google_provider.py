@@ -28,8 +28,12 @@ from google_photos_date_auditor.providers.google_photos import (
 )
 
 
-def raw_library_item(key: str, ts: int, tz_ms: int, *, archived=False, video=False, shared=False):
+def raw_library_item(
+    key: str, ts: int, tz_ms: int, *, archived=False, video=False, shared=False, coordinates=None
+):
     ext: dict[str, Any] = {"76647426": [5000]} if video else {}
+    if coordinates is not None:
+        ext["129168200"] = [None, [coordinates]]  # where gpwc reads the location
     return [
         key,
         ["https://thumb", 100, 100],
@@ -137,6 +141,22 @@ def test_listing_maps_items_and_cursor(cookies: Path) -> None:
     assert page.next_cursor == PageCursor("next-token", 1_764_333_999_999)
     sent = client.sent[0]
     assert sent.data == [None, None, 250, None, 1, 3]  # source 3 = library + archive
+
+
+def test_listing_gives_the_zone_of_the_photos_location(cookies: Path) -> None:
+    client = FakeClient()
+    client.pages[None] = [
+        [
+            raw_library_item("ny", 1_764_336_221_000, -18_000_000, coordinates=[40.71, -74.0]),
+            raw_library_item("none", 1_764_336_000_000, 3_600_000),
+            raw_library_item("bad", 1_764_335_000_000, 3_600_000, coordinates=[400, 8]),
+        ],
+        None,
+        None,
+    ]
+    ny, none, bad = make(cookies, client).list_library_page(PageCursor()).items
+    assert ny.zone == "America/New_York"
+    assert none.zone is None and bad.zone is None
 
 
 def test_listing_end_and_mid_list_gap(cookies: Path) -> None:

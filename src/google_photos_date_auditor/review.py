@@ -23,7 +23,7 @@ from pathlib import Path
 
 import typer
 
-from google_photos_date_auditor.models import Category
+from google_photos_date_auditor.models import category_slug, parse_category
 from google_photos_date_auditor.reporting import CHANGE_PLAN, MISMATCHES
 
 SHOW_CHOICES = ("all", "fixes", "eligible", "blocked")
@@ -162,7 +162,8 @@ def select(
         items: All mismatches.
         show: ``all``; ``fixes`` (a fix is proposed); ``eligible`` (``fix`` would apply it);
             ``blocked`` (no fix would be applied).
-        categories: Keep only these categories (case-insensitive); empty keeps all.
+        categories: Keep only these categories, as :func:`parse_category` reads them (case
+            ignored, ``date-mismatch`` equals ``DATE_MISMATCH``); empty keeps all.
         prefixes: Keep only these filename prefixes (see :func:`filename_prefix`; case and a
             trailing ``_`` or ``-`` ignored, so ``IMG_`` matches ``IMG-`` too); empty keeps all.
         sort: ``time`` (Google capture time, newest first) or ``difference`` (largest first).
@@ -176,11 +177,11 @@ def select(
         raise ReviewError(f"--show must be one of {', '.join(SHOW_CHOICES)}")
     if sort not in SORT_CHOICES:
         raise ReviewError(f"--sort must be one of {', '.join(SORT_CHOICES)}")
-    wanted = {name.upper() for name in categories}
+    try:
+        wanted = {parse_category(name).value for name in categories}
+    except ValueError as exc:
+        raise ReviewError(str(exc)) from None
     wanted_prefixes = {prefix.rstrip("_-").casefold() for prefix in prefixes}
-    known = {category.value for category in Category}
-    for name in sorted(wanted - known):
-        raise ReviewError(f"unknown category {name!r}; use one of {', '.join(sorted(known))}")
     chosen = [
         item
         for item in items
@@ -346,11 +347,35 @@ def format_item(item: ReviewItem, *, color: bool) -> str:
     return "\n".join(lines)
 
 
+def scope_note(categories: Iterable[str]) -> str:
+    """Header suffix naming a category filter, e.g. `` (date-mismatch only)``; empty without one.
+
+    Raises:
+        ReviewError: On an unknown category.
+    """
+    try:
+        slugs = sorted({category_slug(parse_category(name)) for name in categories})
+    except ValueError as exc:
+        raise ReviewError(str(exc)) from None
+    return f" ({', '.join(slugs)} only)" if slugs else ""
+
+
 def format_review(
-    items: Sequence[ReviewItem], *, total: int, color: bool, sort: str = "time"
+    items: Sequence[ReviewItem],
+    *,
+    total: int,
+    color: bool,
+    sort: str = "time",
+    categories: Iterable[str] = (),
 ) -> str:
-    """The whole listing: a count line, then one entry per item separated by blank lines."""
-    header = f"{len(items)} of {total} mismatches from the last audit, {_ORDER_TEXT[sort]}"
+    """The whole listing: a count line, then one entry per item separated by blank lines.
+
+    ``categories`` only labels the header (see :func:`scope_note`); filter with :func:`select`.
+    """
+    header = (
+        f"{len(items)} of {total} mismatches from the last audit{scope_note(categories)}, "
+        f"{_ORDER_TEXT[sort]}"
+    )
     blocks = [header, *(format_item(item, color=color) for item in items)]
     return "\n\n".join(blocks) + "\n"
 
@@ -599,6 +624,7 @@ def format_stats(
     unicode: bool,
     by_prefix: bool = False,
     top_prefixes: int = 6,
+    categories: Iterable[str] = (),
 ) -> str:
     """A text histogram of Google time minus filename time, a summary and a table by prefix.
 
@@ -611,11 +637,12 @@ def format_stats(
         by_prefix: Also draw a smaller chart for each filename prefix.
         top_prefixes: Prefixes charted separately with ``by_prefix``, most mismatches first;
             the rest share one chart named ``other``.
+        categories: Category filter already applied to ``items``, named in the header.
     """
     differences = [i.difference_seconds for i in items if i.difference_seconds is not None]
     header = (
         f"Off by: Google time minus filename time, {len(differences)} of {total} mismatches "
-        "(last audit)"
+        f"(last audit){scope_note(categories)}"
     )
     style = _styler(color)
     lines = [style(header, bold=True), ""]

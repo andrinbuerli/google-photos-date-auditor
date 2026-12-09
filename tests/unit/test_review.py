@@ -121,6 +121,12 @@ def test_category_filter_ignores_case(tmp_path: Path) -> None:
     assert keys(select(items, categories={"low_confidence", "date_mismatch"})) == ["k-wa", "k-old"]
 
 
+def test_category_filter_accepts_kebab_case(tmp_path: Path) -> None:
+    items = load_review(write_audit(tmp_path))
+    assert keys(select(items, categories={"date-mismatch"})) == ["k-old"]
+    assert keys(select(items, categories={"Time-Mismatch"})) == ["k-new"]
+
+
 def test_unknown_filters_are_errors(tmp_path: Path) -> None:
     items = load_review(write_audit(tmp_path))
     with pytest.raises(ReviewError, match="unknown category 'BOGUS'"):

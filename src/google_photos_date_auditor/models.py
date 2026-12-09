@@ -28,6 +28,28 @@ class Category(StrEnum):
     PROCESSING_ERROR = "PROCESSING_ERROR"
 
 
+def category_slug(category: Category) -> str:
+    """The command-line spelling of ``category``, e.g. ``date-mismatch``."""
+    return category.value.lower().replace("_", "-")
+
+
+def parse_category(name: str) -> Category:
+    """Read a category as typed on the command line.
+
+    Case is ignored and ``-`` equals ``_``, so ``date-mismatch`` and ``DATE_MISMATCH`` both
+    name :attr:`Category.DATE_MISMATCH`.
+
+    Raises:
+        ValueError: If ``name`` is no category; the message lists the valid spellings.
+    """
+    key = name.strip().upper().replace("-", "_")
+    try:
+        return Category(key)
+    except ValueError:
+        choices = ", ".join(category_slug(c) for c in Category)
+        raise ValueError(f"unknown category {key!r}; use one of {choices}") from None
+
+
 #: Categories where the filename timestamp disagrees with Google Photos.
 MISMATCH_CATEGORIES = frozenset(
     {

@@ -46,7 +46,7 @@ demo:
     cp examples/mock_library.json "$dir/library.json"
     cd "$dir"
     uv run --project "{{justfile_directory()}}" google-photos-date-auditor scan \
-        --set provider=mock --set mock_library=library.json
+        --timezone Europe/Zurich --set provider=mock --set mock_library=library.json
     echo "Demo output in $dir/photo_audit"
 
 # Offline interactive shell against a copy of examples/mock_library.json (never touches Google)

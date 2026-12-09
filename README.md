@@ -141,7 +141,7 @@ Main `scan` options (`--help` on any command lists all):
 |---|---|---|
 | `--hot` | off | Write corrections |
 | `--max-changes N` | none | Write at most N corrections |
-| `--timezone ZONE` | `Europe/Zurich` | Zone for local-time filenames |
+| `--timezone ZONE` | asked | Zone for local-time filenames of photos without a location |
 | `--tolerance-seconds S` | 2 | Largest difference that still matches |
 | `--from-date`, `--to-date` | | Limit to these local dates (`YYYY-MM-DD`) |
 | `--include-uncertain` | off | Also apply low-confidence corrections |
@@ -173,8 +173,13 @@ a convention, register a parser in `parsers/registry.py`.
 ## How dates are compared
 
 - **UTC names** (Pixel) are compared as exact instants.
-- **Local-time names** match if they agree with the photo's stored offset or with `--timezone`.
-  A fix is only proposed when those offsets agree; otherwise the photo is `AMBIGUOUS_TIMEZONE`.
+- **Local-time names** are read in the photo's own time zone. That zone comes from the
+  photo's location (its GPS metadata as Google Photos lists it), looked up offline: the location
+  never leaves your machine and no image is downloaded. Photos without a location use the
+  default zone: give it with `--timezone`, or `scan` asks once, suggesting this machine's zone.
+  Without a terminal to ask at, `scan` stops and asks for `--timezone` instead of guessing.
+- A local-time name matches if it agrees with the photo's stored offset or with its zone. A fix
+  is only proposed when those offsets agree; otherwise the photo is `AMBIGUOUS_TIMEZONE`.
   Times that are skipped or repeated by a DST change are flagged, never guessed.
 - **WhatsApp names** carry the date the photo was received, not taken, so only the date is
   compared and the existing time of day is kept. A photo can't be received before it was taken:
@@ -245,7 +250,7 @@ for photos that still carry the date this tool wrote, so later manual edits are 
 | Many HTTP 429 warnings | `--set requests_per_second=1` |
 | Empty page mid-listing | `scan --resume` |
 | `--offline` says the cache is incomplete | Run `scan --resume` online first |
-| Unexpected `AMBIGUOUS_TIMEZONE` | Photos taken abroad: `scan --offline --timezone <zone>` |
+| Unexpected `AMBIGUOUS_TIMEZONE` | Photos taken abroad without a location: `scan --offline --timezone <zone>` |
 | Stopped with `verification_failed` | Check the photo in the web UI, then `rollback` if needed |
 | Windows: `Failed to assign child process to the job` | Run the tool's Python directly: ``& "$(uv tool dir)\google-photos-date-auditor\Scripts\python.exe" -m google_photos_date_auditor`` |
 

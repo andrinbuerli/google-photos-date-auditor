@@ -11,6 +11,7 @@
     {"media_key": "AF1Qip-low", "filename": "export_20261124_090000.jpg", "captured": "2026-11-22T09:00:00+01:00"},
     {"media_key": "AF1Qip-unrecognized", "filename": "IMG_1234.JPG", "captured": "2026-11-23T09:00:00+01:00"},
     {"media_key": "AF1Qip-invalid", "filename": "IMG_20261332_090000.jpg", "captured": "2026-11-21T09:00:00+01:00"},
+    {"media_key": "AF1Qip-new-york", "filename": "IMG_20260704_201500.jpg", "captured": "2026-07-01T20:15:00-04:00", "coordinates": [40.7128, -74.006]},
     {"media_key": "AF1Qip-dst-gap", "filename": "IMG_20260329_023000.jpg", "captured": "2026-03-29T09:00:00+02:00"},
     {"media_key": "AF1Qip-archived", "filename": "IMG_20261119_070000.jpg", "captured": "2026-11-18T07:00:00+01:00", "archived": true},
     {"media_key": "AF1Qip-shared", "filename": "IMG_20261117_070000.jpg", "captured": "2026-11-16T07:00:00+01:00", "owned": false},

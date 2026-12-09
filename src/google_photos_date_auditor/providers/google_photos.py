@@ -141,6 +141,19 @@ def _offset_seconds(offset_ms: Any) -> int | None:
     return round(offset_ms / 1000)
 
 
+def _degrees(coordinates: Any) -> tuple[float, float] | None:
+    """The listing's location as ``(latitude, longitude)`` in degrees, or ``None``.
+
+    The library listing reports ``[latitude, longitude]`` as integers in units of 1e-7 degrees
+    (checked against a live library). Any other shape is not guessed at.
+    """
+    if not isinstance(coordinates, list) or len(coordinates) != 2:
+        return None
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in coordinates):
+        return None
+    return coordinates[0] / 1e7, coordinates[1] / 1e7
+
+
 def _capture(timestamp_ms: Any, offset_ms: Any) -> CaptureTime | None:
     if not isinstance(timestamp_ms, int) or isinstance(timestamp_ms, bool):
         return None
@@ -259,7 +272,7 @@ class GooglePhotosProvider(PhotosProvider):
                 is_archived=bool(raw.is_archived),
                 is_video=raw.video_duration is not None,
                 is_owned=bool(raw.is_owned),
-                zone=zone_for_coordinates(getattr(raw.geo_location, "coordinates", None)),
+                zone=zone_for_coordinates(_degrees(getattr(raw.geo_location, "coordinates", None))),
             )
             for raw in raw_items
             if isinstance(raw.media_key, str)

@@ -1,8 +1,8 @@
 """Time zone of a photo from its location, looked up offline.
 
 Google Photos lists a photo's location (from the file's GPS metadata) without any image bytes
-being downloaded. The zone boundaries ship with ``timezonefinder``, so no location ever leaves
-the machine.
+being downloaded; the provider converts it to degrees. The zone boundaries ship with
+``timezonefinder``, so no location ever leaves the machine.
 """
 
 from __future__ import annotations
@@ -23,9 +23,9 @@ def zone_for_coordinates(coordinates: Any) -> str | None:
     """IANA zone name (e.g. ``Europe/Zurich``) at a location, or ``None``.
 
     Args:
-        coordinates: ``[latitude, longitude]`` in decimal degrees, as the library listing
-            reports a photo's location. Anything else (missing, malformed, out of range, or
-            in other units) gives ``None``: a zone is never guessed. Thread-safe.
+        coordinates: ``[latitude, longitude]`` in decimal degrees (providers convert their
+            own format first). Anything else (missing, malformed or out of range) gives
+            ``None``: a zone is never guessed. Thread-safe.
 
     Returns:
         The zone name, or ``None`` without a usable location or zone there.

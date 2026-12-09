@@ -147,16 +147,25 @@ def test_listing_gives_the_zone_of_the_photos_location(cookies: Path) -> None:
     client = FakeClient()
     client.pages[None] = [
         [
-            raw_library_item("ny", 1_764_336_221_000, -18_000_000, coordinates=[40.71, -74.0]),
+            # The listing gives [latitude, longitude] as integers in units of 1e-7 degrees
+            # (confirmed against a live library: [470228944, 82917833] is Kriens, Switzerland).
+            raw_library_item("ch", 1_764_336_221_000, 3_600_000, coordinates=[470228944, 82917833]),
+            raw_library_item(
+                "ny", 1_764_336_100_000, -18_000_000, coordinates=[407128000, -740060000]
+            ),
             raw_library_item("none", 1_764_336_000_000, 3_600_000),
-            raw_library_item("bad", 1_764_335_000_000, 3_600_000, coordinates=[400, 8]),
+            raw_library_item("deg", 1_764_335_500_000, 3_600_000, coordinates=[47.02, 8.29]),
+            raw_library_item("bad", 1_764_335_000_000, 3_600_000, coordinates=[4_000_000_000, 8]),
         ],
         None,
         None,
     ]
-    ny, none, bad = make(cookies, client).list_library_page(PageCursor()).items
+    ch, ny, none, deg, bad = make(cookies, client).list_library_page(PageCursor()).items
+    assert ch.zone == "Europe/Zurich"
     assert ny.zone == "America/New_York"
-    assert none.zone is None and bad.zone is None
+    assert none.zone is None
+    assert deg.zone is None  # not the listing's format: not guessed
+    assert bad.zone is None
 
 
 def test_listing_end_and_mid_list_gap(cookies: Path) -> None:

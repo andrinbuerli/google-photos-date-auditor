@@ -656,3 +656,38 @@ def test_stats_and_review_by_prefix(runtime, tmp_path: Path) -> None:
     assert photos and all(line.startswith("photo PXL_") for line in photos)
     pxl = invoke(runtime, "stats", "--output-dir", out, "--prefix", "PXL")
     assert "By filename prefix" in pxl.output and "IMG_" not in pxl.output
+
+
+def test_stats_review_and_apply_take_a_category_argument(runtime, mock, tmp_path: Path) -> None:
+    scan(runtime, tmp_path)
+    out = str(tmp_path)
+    review = invoke(runtime, "review", "date-mismatch", "--output-dir", out, "--no-pager")
+    assert review.exit_code == 0, review.output
+    photos = [line for line in review.output.splitlines() if line.startswith("photo ")]
+    assert photos and all(line.endswith("(DATE_MISMATCH)") for line in photos)
+    assert "mismatches from the last audit (date-mismatch only)" in review.output
+    stats = invoke(runtime, "stats", "time-mismatch", "--output-dir", out)
+    assert stats.exit_code == 0, stats.output
+    assert "(time-mismatch only)" in stats.output
+    assert "PXL" in stats.output and "IMG" not in stats.output
+    both = invoke(runtime, "stats", "date-and-time-mismatch", "--output-dir", out)
+    assert both.exit_code == 0, both.output
+    assert "No comparable differences" in both.output
+    bogus = invoke(runtime, "stats", "dates", "--output-dir", out)
+    assert bogus.exit_code == 2 and "date-mismatch" in bogus.output
+
+
+def test_apply_with_a_category_writes_only_that_category(runtime, mock, tmp_path: Path) -> None:
+    scan(runtime, tmp_path)
+    entries = plan_entries(tmp_path).values()
+    dates = {e["media_key"] for e in entries if e["eligible"] and e["category"] == "DATE_MISMATCH"}
+    others = {e["media_key"] for e in entries if e["eligible"]} - dates
+    assert dates and others
+    dry = invoke(runtime, "apply", "date-mismatch", "--output-dir", str(tmp_path))
+    assert dry.exit_code == 0, dry.output
+    summary = json.loads((tmp_path / "apply_summary.json").read_text())
+    assert summary["eligible_corrections"] == summary["would_apply"] == len(dates)
+    assert f"{len(dates)} of {len(dates) + len(others)} eligible fixes" in dry.output
+    hot = invoke(runtime, "apply", "date-mismatch", "--hot", "--output-dir", str(tmp_path))
+    assert hot.exit_code == 0, hot.output
+    assert {call[0] for call in mock.write_calls} == dates

@@ -116,9 +116,9 @@ scripts (in the shell, `audit` is `scan` and `fix` is `apply`):
 |---|---|
 | `count` | Count images (read-only) |
 | `scan` | Compare dates and write reports and a fix plan; with `--hot`, also fix |
-| `review` | Page through the last audit's mismatches and fixes (offline) |
-| `stats` | Terminal histogram of the differences, split by filename prefix (offline) |
-| `apply --hot` | Apply `photo_audit/change_plan.json` |
+| `review [CATEGORY]` | Page through the last audit's mismatches and fixes (offline) |
+| `stats [CATEGORY]` | Terminal histogram of the differences, split by filename prefix (offline) |
+| `apply [CATEGORY] --hot` | Apply `photo_audit/change_plan.json` |
 | `rollback [--hot]` | Preview, or undo, this tool's writes |
 
 ```bash
@@ -126,7 +126,14 @@ google-photos-date-auditor scan --num-workers 16       # audit
 google-photos-date-auditor review --sort difference    # largest discrepancies first
 google-photos-date-auditor review --sample 20          # spot-check 20 random fixes
 google-photos-date-auditor apply --hot --max-changes 1 # fix one, then check it in the web UI
+google-photos-date-auditor stats date-mismatch         # only photos whose date is wrong
+google-photos-date-auditor apply date-mismatch --hot   # fix only the wrong dates
 ```
+
+`CATEGORY` limits `review`, `stats` and `apply` to `date-mismatch` (same time of day, other
+date), `time-mismatch` (same date, other time), `date-and-time-mismatch`, `low-confidence` or
+`ambiguous-timezone`; give several to combine them. Without one they cover every category.
+`apply` with a category still applies only the eligible entries of the plan.
 
 Main `scan` options (`--help` on any command lists all):
 
@@ -140,7 +147,7 @@ Main `scan` options (`--help` on any command lists all):
 | `--include-uncertain` | off | Also apply low-confidence corrections |
 | `--resume`, `--offline` | off | Continue a scan / reprocess the cache without network |
 
-`review` and `stats` filter with `--show fixes|eligible|blocked`, `--category NAME` and
+`review` and `stats` also filter with `--show fixes|eligible|blocked` and
 `--prefix NAME` (e.g. `PXL`, `IMG`, `Screenshot`).
 
 Defaults live in [`config.yaml`](src/google_photos_date_auditor/configs/config.yaml); override

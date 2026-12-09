@@ -39,7 +39,7 @@ from google_photos_date_auditor.journal import (
     read_journal,
     secure_file,
 )
-from google_photos_date_auditor.models import Category
+from google_photos_date_auditor.models import Category, category_slug, parse_category
 from google_photos_date_auditor.parsers import default_registry
 from google_photos_date_auditor.planner import (
     ChangePlan,
@@ -377,6 +377,16 @@ TimezoneOpt = Annotated[
     typer.Option(
         "--timezone",
         help="IANA zone for local-time filenames (default: Europe/Zurich).",
+    ),
+]
+CategoriesArg = Annotated[
+    list[str] | None,
+    typer.Argument(
+        metavar="CATEGORY",
+        help="Only these categories: date-mismatch, time-mismatch, date-and-time-mismatch, "
+        "low-confidence or ambiguous-timezone (any case; DATE_MISMATCH works too). "
+        "Default: all.",
+        show_default=False,
     ),
 ]
 NoProgressOpt = Annotated[
@@ -986,6 +996,7 @@ def _mutation(entry: Any) -> Mutation:
 
 @app.command()
 def review(
+    categories: CategoriesArg = None,
     show: Annotated[
         str,
         typer.Option(
@@ -996,7 +1007,7 @@ def review(
     ] = "all",
     category: Annotated[
         list[str] | None,
-        typer.Option("--category", help="Only this category, e.g. DATE_MISMATCH. Repeatable."),
+        typer.Option("--category", help="Same as a CATEGORY argument. Repeatable."),
     ] = None,
     prefix: Annotated[
         list[str] | None,
@@ -1035,10 +1046,11 @@ def review(
     def body() -> int:
         config = _config(set_, output_dir=output_dir)
         items = load_review(config.output_dir)
+        wanted = [*(categories or ()), *(category or ())]
         chosen = select(
             items,
             show=show,
-            categories=category or (),
+            categories=wanted,
             prefixes=prefix or (),
             sort=sort,
             sample=sample,
@@ -1047,7 +1059,8 @@ def review(
         terminal = sys.stdout.isatty() and not no_pager
         color = terminal and not os.environ.get("NO_COLOR")
         page_text(
-            format_review(chosen, total=len(items), color=color, sort=sort), terminal=terminal
+            format_review(chosen, total=len(items), color=color, sort=sort, categories=wanted),
+            terminal=terminal,
         )
         return 0
 
@@ -1056,13 +1069,14 @@ def review(
 
 @app.command()
 def stats(
+    categories: CategoriesArg = None,
     show: Annotated[
         str,
         typer.Option("--show", help="all, fixes, eligible or blocked (as for review)."),
     ] = "all",
     category: Annotated[
         list[str] | None,
-        typer.Option("--category", help="Only this category, e.g. DATE_MISMATCH. Repeatable."),
+        typer.Option("--category", help="Same as a CATEGORY argument. Repeatable."),
     ] = None,
     prefix: Annotated[
         list[str] | None,
@@ -1089,7 +1103,8 @@ def stats(
     def body() -> int:
         config = _config(set_, output_dir=output_dir)
         items = load_review(config.output_dir)
-        chosen = select(items, show=show, categories=category or (), prefixes=prefix or ())
+        wanted = [*(categories or ()), *(category or ())]
+        chosen = select(items, show=show, categories=wanted, prefixes=prefix or ())
         terminal = sys.stdout.isatty()
         encoding = getattr(sys.stdout, "encoding", None) or "ascii"
         try:
@@ -1106,6 +1121,7 @@ def stats(
             color=color,
             unicode=unicode,
             by_prefix=by_prefix,
+            categories=wanted,
         )
         typer.echo(text, nl=False)
         return 0
@@ -1116,6 +1132,7 @@ def stats(
 @app.command()
 def apply(
     ctx: typer.Context,
+    categories: CategoriesArg = None,
     plan: Annotated[
         Path | None,
         typer.Option(
@@ -1143,8 +1160,10 @@ def apply(
 ) -> None:
     """Apply the eligible entries of a reviewed change plan.
 
-    Each item is re-read first and skipped if Google Photos changed since the audit. DRY RUN
-    unless --hot: then it only reports what would be written.
+    With CATEGORY arguments only eligible entries of those categories are applied, e.g.
+    'apply date-mismatch' fixes dates only. Each item is re-read first and skipped if Google
+    Photos changed since the audit. DRY RUN unless --hot: then it only reports what would be
+    written.
     """
     runtime: Runtime = ctx.obj
     started = time.monotonic()
@@ -1163,7 +1182,17 @@ def apply(
             raise AuthenticationError(
                 "the change plan was made for a different Google account than the current session"
             )
-        mutations = [_mutation(entry) for entry in change_plan.eligible_entries()]
+        eligible = change_plan.eligible_entries()
+        try:
+            wanted = {parse_category(name) for name in categories or ()}
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from None
+        if wanted:
+            chosen = [entry for entry in eligible if entry.category in wanted]
+            names = ", ".join(sorted(category_slug(c) for c in wanted))
+            typer.echo(f"Only {names}: {len(chosen)} of {len(eligible)} eligible fixes.")
+            eligible = tuple(chosen)
+        mutations = [_mutation(entry) for entry in eligible]
         summary = Summary(
             mode=mode,
             command="apply",

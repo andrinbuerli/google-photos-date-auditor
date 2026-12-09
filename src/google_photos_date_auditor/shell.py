@@ -39,10 +39,14 @@ COMMANDS = (
         "audit", ("scan",), "Compare capture dates with filenames; write reports and a fix plan"
     ),
     ShellCommand(
-        "review", ("review",), "Scroll the last audit's mismatches and fixes, like git log"
+        "review",
+        ("review",),
+        "Scroll the last audit's mismatches and fixes; e.g. 'review date-mismatch'",
     ),
-    ShellCommand("stats", ("stats",), "Histogram of how far off the last audit's dates are"),
-    ShellCommand("fix", ("apply",), "Apply the fix plan of the last audit"),
+    ShellCommand(
+        "stats", ("stats",), "Histogram of how far off the dates are; e.g. 'stats time-mismatch'"
+    ),
+    ShellCommand("fix", ("apply",), "Apply the fix plan; 'fix date-mismatch' fixes only dates"),
     ShellCommand("rollback", ("rollback",), "Undo the changes recorded by earlier fixes"),
     ShellCommand("auth", ("auth",), "Sign in again in a browser window"),
     ShellCommand("logout", ("auth", "--logout"), "Delete the stored session"),
